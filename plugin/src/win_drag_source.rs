@@ -19,6 +19,7 @@ use windows::Win32::System::Com::{
 use windows::Win32::System::Com::{STGMEDIUM, STGMEDIUM_0};
 use windows::Win32::System::Ole::{
     DoDragDrop, IDropSource, IDropSource_Impl, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_NONE,
+    OleInitialize, OleUninitialize,
 };
 use windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS;
 use windows::Win32::UI::Shell::DROPFILES;
@@ -138,7 +139,20 @@ impl IDataObject_Impl for FileDataObject_Impl {
     }
 }
 
+/// Inicia o arrasto numa thread própria. O DoDragDrop tem um loop de mensagens
+/// próprio: rodado dentro do desenho da interface, ele re-entra no lock do
+/// estado e derruba o FL Studio. Numa thread separada isso não acontece.
 pub fn begin_drag(wav_path: &Path) -> Result<()> {
+    let path = wav_path.to_path_buf();
+    std::thread::spawn(move || {
+        if let Err(e) = run_drag(&path) {
+            log::error!("arrasto para a timeline falhou: {e:#}");
+        }
+    });
+    Ok(())
+}
+
+fn run_drag(wav_path: &Path) -> Result<()> {
     let mut wide: Vec<u16> = OsStr::new(wav_path).encode_wide().collect();
     wide.push(0); // first NUL terminates the single path
     wide.push(0); // second NUL terminates the DROPFILES list
@@ -151,9 +165,12 @@ pub fn begin_drag(wav_path: &Path) -> Result<()> {
 
     let mut effect = DROPEFFECT_NONE;
     unsafe {
-        DoDragDrop(&data_object, &drop_source, DROPEFFECT_COPY, &mut effect)
-            .ok()
-            .context("DoDragDrop failed")?;
+        // OLE precisa de um apartamento STA nesta thread.
+        OleInitialize(None).context("OleInitialize failed")?;
+        let result = DoDragDrop(&data_object, &drop_source, DROPEFFECT_COPY, &mut effect);
+        OleUninitialize();
+        result.ok().context("DoDragDrop failed")?;
     }
     Ok(())
 }
+
