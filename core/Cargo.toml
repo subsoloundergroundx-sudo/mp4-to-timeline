@@ -1,0 +1,15 @@
+[package]
+name = "mp4_to_timeline_core"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-2.0-only"
+description = "Framework-independent logic for MP4 to Timeline: trim math and ffmpeg-based audio extraction. No GUI, no CLAP, no Windows-only code — compiles and tests on any OS."
+
+[lib]
+name = "mp4_to_timeline_core"
+
+[dependencies]
+anyhow = "1"
+hound = "3.5"
+tempfile = "3"
+log = "0.4"

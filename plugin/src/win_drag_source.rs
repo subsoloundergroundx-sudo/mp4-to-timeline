@@ -1,0 +1,158 @@
+//! Minimal Windows OLE drag source for a single file path (CF_HDROP).
+//! This is the Windows-only half of `drag_export.rs` — see that file for
+//! why it's split out. Cannot be compiled or tested on Linux, so every API
+//! call here is cross-checked against the `windows` crate 0.58 docs; it has
+//! not been run through an actual Windows compiler yet (same residual risk
+//! noted for the GUI/host glue in Multi Code Compress).
+
+use anyhow::{Context, Result};
+use std::ffi::OsStr;
+use std::os::windows::ffi::OsStrExt;
+use std::path::Path;
+
+use windows::core::implement;
+use windows::Win32::Foundation::{HGLOBAL, POINT};
+use windows::Win32::System::Com::{
+    IDataObject, IDataObject_Impl, DATADIR_GET, FORMATETC, STGMEDIUM, STGMEDIUM_0,
+    TYMED_HGLOBAL,
+};
+use windows::Win32::System::Ole::{
+    DoDragDrop, IDropSource, IDropSource_Impl, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_NONE,
+};
+use windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS;
+use windows::Win32::UI::Shell::DROPFILES;
+
+#[implement(IDropSource)]
+struct FileDropSource;
+
+impl IDropSource_Impl for FileDropSource_Impl {
+    fn QueryContinueDrag(&self, escape_pressed: windows::Win32::Foundation::BOOL, key_state: MODIFIERKEYS_FLAGS) -> windows::core::HRESULT {
+        use windows::Win32::Foundation::{S_OK, S_FALSE};
+        use windows::Win32::System::Ole::DRAGDROP_S_CANCEL;
+        use windows::Win32::System::SystemServices::MK_LBUTTON;
+
+        if escape_pressed.as_bool() {
+            return DRAGDROP_S_CANCEL;
+        }
+        if (key_state.0 & MK_LBUTTON.0) == 0 {
+            // Button released: accept the drop where the cursor is.
+            return windows::Win32::System::Ole::DRAGDROP_S_DROP;
+        }
+        S_OK.into()
+    }
+
+    fn GiveFeedback(&self, _effect: DROPEFFECT) -> windows::core::HRESULT {
+        // DRAGDROP_S_USEDEFAULTCURSORS: let the OS draw the normal drag cursor.
+        windows::Win32::System::Ole::DRAGDROP_S_USEDEFAULTCURSORS
+    }
+}
+
+#[implement(IDataObject)]
+struct FileDataObject {
+    wide_path_with_double_null: Vec<u16>,
+}
+
+impl IDataObject_Impl for FileDataObject_Impl {
+    fn GetData(&self, format: *const FORMATETC) -> windows::core::Result<STGMEDIUM> {
+        // Only CF_HDROP via HGLOBAL is supported — enough for a single
+        // local-file drop onto the FL Studio timeline.
+        unsafe {
+            let fmt = &*format;
+            if fmt.tymed as u32 & TYMED_HGLOBAL.0 as u32 == 0 {
+                return Err(windows::core::Error::from(windows::Win32::Foundation::E_NOTIMPL));
+            }
+
+            let dropfiles_size = std::mem::size_of::<DROPFILES>();
+            let total_size = dropfiles_size + self.wide_path_with_double_null.len() * 2;
+
+            let hglobal = windows::Win32::System::Memory::GlobalAlloc(
+                windows::Win32::System::Memory::GMEM_MOVEABLE,
+                total_size,
+            )
+            .context("GlobalAlloc failed")
+            .map_err(|_| windows::core::Error::from(windows::Win32::Foundation::E_OUTOFMEMORY))?;
+
+            let ptr = windows::Win32::System::Memory::GlobalLock(hglobal) as *mut u8;
+            let dropfiles = DROPFILES {
+                pFiles: dropfiles_size as u32,
+                pt: POINT { x: 0, y: 0 },
+                fNC: windows::Win32::Foundation::BOOL(0),
+                fWide: windows::Win32::Foundation::BOOL(1), // wide (UTF-16) paths
+            };
+            std::ptr::copy_nonoverlapping(&dropfiles as *const _ as *const u8, ptr, dropfiles_size);
+            std::ptr::copy_nonoverlapping(
+                self.wide_path_with_double_null.as_ptr() as *const u8,
+                ptr.add(dropfiles_size),
+                self.wide_path_with_double_null.len() * 2,
+            );
+            let _ = windows::Win32::System::Memory::GlobalUnlock(hglobal);
+
+            Ok(STGMEDIUM {
+                tymed: TYMED_HGLOBAL.0 as u32,
+                u: STGMEDIUM_0 { hGlobal: HGLOBAL(hglobal.0) },
+                pUnkForRelease: std::mem::ManuallyDrop::new(None),
+            })
+        }
+    }
+
+    fn GetDataHere(&self, _format: *const FORMATETC, _medium: *mut STGMEDIUM) -> windows::core::Result<()> {
+        Err(windows::core::Error::from(windows::Win32::Foundation::E_NOTIMPL))
+    }
+
+    fn QueryGetData(&self, format: *const FORMATETC) -> windows::core::HRESULT {
+        use windows::Win32::Foundation::S_OK;
+        use windows::Win32::System::Ole::CF_HDROP;
+        unsafe {
+            if (*format).cfFormat == CF_HDROP.0 as u16 {
+                S_OK
+            } else {
+                windows::Win32::Foundation::E_NOTIMPL.into()
+            }
+        }
+    }
+
+    fn GetCanonicalFormatEtc(&self, _in_format: *const FORMATETC) -> windows::core::Result<FORMATETC> {
+        Err(windows::core::Error::from(windows::Win32::Foundation::E_NOTIMPL))
+    }
+
+    fn SetData(&self, _format: *const FORMATETC, _medium: *const STGMEDIUM, _release: windows::Win32::Foundation::BOOL) -> windows::core::Result<()> {
+        Err(windows::core::Error::from(windows::Win32::Foundation::E_NOTIMPL))
+    }
+
+    fn EnumFormatEtc(&self, direction: u32) -> windows::core::Result<windows::Win32::System::Com::IEnumFORMATETC> {
+        let _ = direction;
+        Err(windows::core::Error::from(windows::Win32::Foundation::E_NOTIMPL))
+    }
+
+    fn DAdvise(&self, _format: *const FORMATETC, _flags: u32, _sink: Option<&windows::Win32::System::Com::IAdviseSink>) -> windows::core::Result<u32> {
+        Err(windows::core::Error::from(windows::Win32::Foundation::E_NOTIMPL))
+    }
+
+    fn DUnadvise(&self, _connection: u32) -> windows::core::Result<()> {
+        Err(windows::core::Error::from(windows::Win32::Foundation::E_NOTIMPL))
+    }
+
+    fn EnumDAdvise(&self) -> windows::core::Result<windows::Win32::System::Com::IEnumSTATDATA> {
+        Err(windows::core::Error::from(windows::Win32::Foundation::E_NOTIMPL))
+    }
+}
+
+pub fn begin_drag(wav_path: &Path) -> Result<()> {
+    let mut wide: Vec<u16> = OsStr::new(wav_path).encode_wide().collect();
+    wide.push(0); // first NUL terminates the single path
+    wide.push(0); // second NUL terminates the DROPFILES list
+
+    let data_object: IDataObject = FileDataObject {
+        wide_path_with_double_null: wide,
+    }
+    .into();
+    let drop_source: IDropSource = FileDropSource.into();
+
+    let mut effect = DROPEFFECT_NONE;
+    unsafe {
+        DoDragDrop(&data_object, &drop_source, DROPEFFECT_COPY, &mut effect)
+            .ok()
+            .context("DoDragDrop failed")?;
+    }
+    Ok(())
+}

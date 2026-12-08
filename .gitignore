@@ -1,0 +1,7 @@
+/target
+/dist
+Cargo.lock
+*.wav
+ffmpeg.exe
+ffmpeg_extracted/
+ffmpeg.zip

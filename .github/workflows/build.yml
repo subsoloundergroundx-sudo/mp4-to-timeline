@@ -1,0 +1,60 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch: {}
+
+jobs:
+  # mp4_to_timeline_core (trim math + WAV read/write) has zero GUI/CLAP/
+  # Windows dependencies on purpose, so it builds and tests on plain Linux
+  # on every push — same split used for the Multi Code Compress DSP tests.
+  # The `plugin` crate (egui/nice-plug/windows) is intentionally NOT built
+  # here: it only compiles on Windows, see the vst-windows job below.
+  logic-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Run core unit tests (trim + audio_extract)
+        run: cargo test --package mp4_to_timeline_core
+
+  vst-windows:
+    runs-on: windows-latest
+    needs: logic-tests
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Download FFmpeg 9.1 (Windows static build)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          # BtbN's "latest" release always points at the newest tagged
+          # FFmpeg build (currently 9.1 "Gauss"); win64-gpl is the static,
+          # no-external-DLL build, which is what we want to ship next to
+          # the .clap file.
+          $url = "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip"
+          Invoke-WebRequest -Uri $url -OutFile ffmpeg.zip
+          Expand-Archive -Path ffmpeg.zip -DestinationPath ffmpeg_extracted
+          $exe = Get-ChildItem -Path ffmpeg_extracted -Filter ffmpeg.exe -Recurse | Select-Object -First 1
+          Copy-Item $exe.FullName -Destination ffmpeg.exe
+          ./ffmpeg.exe -version
+
+      - name: Build CLAP plugin (release)
+        run: cargo build --release --package mp4_to_timeline
+
+      - name: Stage plugin bundle
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist/MP4ToTimeline | Out-Null
+          Copy-Item target/release/mp4_to_timeline.dll dist/MP4ToTimeline/MP4ToTimeline.clap
+          Copy-Item ffmpeg.exe dist/MP4ToTimeline/ffmpeg.exe
+          Copy-Item README.md dist/MP4ToTimeline/README.md
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MP4-to-Timeline-windows
+          path: dist/MP4ToTimeline

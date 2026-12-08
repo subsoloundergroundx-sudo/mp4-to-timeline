@@ -1,0 +1,32 @@
+[package]
+name = "mp4_to_timeline"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-2.0-only"
+description = "MP4 to Timeline — CLAP plugin: drop a local MP4, trim its audio like Edison, drag the cut onto your DAW timeline."
+
+[lib]
+crate-type = ["cdylib"]
+name = "mp4_to_timeline"
+
+[dependencies]
+mp4_to_timeline_core = { path = "../core" }
+nice-plug = { git = "https://github.com/nice-plug/nice-plug", features = ["editor"] }
+egui = "0.29"
+rfd = "0.15"            # native file picker (local files only, no network)
+anyhow = "1"
+log = "0.4"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.58", features = [
+    "Win32_Foundation",
+    "Win32_System_Com",
+    "Win32_System_Memory",
+    "Win32_System_Ole",
+    "Win32_System_SystemServices",
+    "Win32_UI_Shell",
+] }
+
+[profile.release]
+lto = true
+codegen-units = 1

@@ -1,0 +1,259 @@
+//! Edison-style editor: video preview on top, waveform + trim handles below.
+//! Minimalist on purpose — no toolbars, no extra panels. Pure egui drawing
+//! code — no plugin-framework types leak in here, so this file stays easy
+//! to reason about even though it can't be unit-tested headlessly (egui
+//! needs a `Context` with an active frame).
+
+use egui::{Color32, Pos2, Rect, Sense, Stroke, Ui, Vec2};
+
+use mp4_to_timeline_core::trim::TrimRange;
+
+const MIN_VISIBLE_FRAMES: usize = 512; // deepest zoom: ~10ms window at 48kHz
+const ZOOM_STEP: f32 = 1.15; // per mouse-wheel notch
+
+pub struct EditorState {
+    pub samples: Vec<f32>,
+    pub channels: usize,
+    pub sample_rate: u32,
+    pub selection: Option<TrimRange>,
+    pub playhead_frame: usize,
+    pub video_path: Option<std::path::PathBuf>,
+    pub video_thumb: Option<egui::TextureHandle>,
+    /// The WAV last written for the current selection (see `lib.rs`), ready
+    /// to be handed to the OS as a native file drag the moment the user
+    /// drags the selected region out.
+    pub last_export_path: Option<std::path::PathBuf>,
+
+    // Zoom window, in frames. `view_end` is exclusive, like `TrimRange`.
+    view_start: usize,
+    view_end: usize,
+
+    dragging_handle: Option<DragHandle>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum DragHandle {
+    Start,
+    End,
+}
+
+/// What happened in the editor this frame, for `lib.rs` to act on.
+#[derive(Default)]
+pub struct WaveformEvents {
+    pub selection_changed: bool,
+    /// The user pressed and dragged on the already-selected region (not a
+    /// handle) — this is the "pick it up and throw it at the timeline"
+    /// gesture. `lib.rs` responds by starting the native OS file drag.
+    pub export_drag_started: bool,
+}
+
+impl EditorState {
+    pub fn new() -> Self {
+        Self {
+            samples: Vec::new(),
+            channels: 2,
+            sample_rate: 48_000,
+            selection: None,
+            playhead_frame: 0,
+            video_path: None,
+            video_thumb: None,
+            last_export_path: None,
+            view_start: 0,
+            view_end: 0,
+            dragging_handle: None,
+        }
+    }
+
+    pub fn total_frames(&self) -> usize {
+        mp4_to_timeline_core::trim::frame_count(&self.samples, self.channels.max(1))
+    }
+
+    /// Call once right after loading a new video's audio, so the zoom
+    /// window starts showing the whole waveform.
+    pub fn reset_view_to_full(&mut self) {
+        self.view_start = 0;
+        self.view_end = self.total_frames().max(1);
+    }
+
+    pub fn draw_video_strip(&self, ui: &mut Ui, rect: Rect) {
+        ui.painter().rect_filled(rect, 4.0, Color32::from_gray(18));
+        if let Some(tex) = &self.video_thumb {
+            ui.painter().image(
+                tex.id(),
+                rect,
+                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                Color32::WHITE,
+            );
+        } else {
+            ui.painter().text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                "arraste um MP4 local aqui",
+                egui::FontId::proportional(14.0),
+                Color32::from_gray(140),
+            );
+        }
+    }
+
+    /// Draws the waveform (within the current zoom window) and trim
+    /// handles, handles mouse-wheel zoom centered on the cursor, and
+    /// reports what happened this frame via `WaveformEvents`.
+    pub fn draw_waveform(&mut self, ui: &mut Ui, rect: Rect) -> WaveformEvents {
+        let mut events = WaveformEvents::default();
+        let total = self.total_frames().max(1);
+        if self.view_end == 0 {
+            self.reset_view_to_full();
+        }
+
+        let painter = ui.painter_at(rect);
+        painter.rect_filled(rect, 4.0, Color32::from_gray(24));
+
+        // --- Mouse-wheel zoom, centered on the cursor position ---
+        let hover_pos = ui.ctx().pointer_hover_pos();
+        let is_hovering_waveform = hover_pos.map(|p| rect.contains(p)).unwrap_or(false);
+        if is_hovering_waveform {
+            let scroll = ui.input(|i| i.smooth_scroll_delta.y);
+            if scroll.abs() > 0.0 {
+                let pos = hover_pos.unwrap();
+                let view_len = (self.view_end - self.view_start).max(1);
+                let anchor_frac = ((pos.x - rect.left()) / rect.width()).clamp(0.0, 1.0);
+                let anchor_frame = self.view_start + (anchor_frac * view_len as f32) as usize;
+
+                let zoom_in = scroll > 0.0;
+                let new_len = if zoom_in {
+                    ((view_len as f32 / ZOOM_STEP) as usize).max(MIN_VISIBLE_FRAMES)
+                } else {
+                    ((view_len as f32 * ZOOM_STEP) as usize).min(total)
+                };
+
+                // Keep the frame under the cursor fixed in place while the
+                // window grows/shrinks around it.
+                let new_start = anchor_frame.saturating_sub((anchor_frac * new_len as f32) as usize);
+                let new_start = new_start.min(total.saturating_sub(new_len));
+                self.view_start = new_start;
+                self.view_end = (new_start + new_len).min(total);
+            }
+        }
+
+        let view_len = (self.view_end - self.view_start).max(1) as f32;
+        let frame_to_x = |frame: usize| -> f32 {
+            rect.left() + ((frame.saturating_sub(self.view_start)) as f32 / view_len) * rect.width()
+        };
+        let x_to_frame = |x: f32| -> usize {
+            self.view_start
+                + (((x - rect.left()) / rect.width()).clamp(0.0, 1.0) * view_len) as usize
+        };
+
+        // --- Waveform: one min/max peak pair per horizontal pixel, drawn
+        // only for the visible (zoomed) window, so it stays detailed no
+        // matter how far in you scroll. ---
+        if !self.samples.is_empty() {
+            let channels = self.channels.max(1);
+            let mid_y = rect.center().y;
+            let half_h = rect.height() * 0.45;
+            let px_w = rect.width().max(1.0) as usize;
+            for px in 0..px_w {
+                let f0 = self.view_start + (px as f32 / px_w as f32 * view_len) as usize;
+                let f1 = self.view_start + (((px + 1) as f32 / px_w as f32) * view_len) as usize;
+                let f1 = f1.max(f0 + 1).min(total);
+                let mut peak = 0.0f32;
+                for f in f0..f1 {
+                    let base = f * channels;
+                    for c in 0..channels {
+                        if let Some(s) = self.samples.get(base + c) {
+                            peak = peak.max(s.abs());
+                        }
+                    }
+                }
+                let x = rect.left() + px as f32;
+                painter.line_segment(
+                    [Pos2::new(x, mid_y - peak * half_h), Pos2::new(x, mid_y + peak * half_h)],
+                    Stroke::new(1.0, Color32::from_rgb(90, 200, 230)),
+                );
+            }
+        }
+
+        // --- Selection overlay + handles + the "drag this out" body ---
+        if let Some(sel) = self.selection {
+            let x0 = frame_to_x(sel.start).max(rect.left());
+            let x1 = frame_to_x(sel.end).min(rect.right());
+            let sel_rect = Rect::from_min_max(Pos2::new(x0, rect.top()), Pos2::new(x1, rect.bottom()));
+            painter.rect_filled(sel_rect, 0.0, Color32::from_rgba_unmultiplied(90, 200, 230, 40));
+
+            let handle_w = 6.0;
+            let start_rect = Rect::from_center_size(Pos2::new(x0, rect.center().y), Vec2::new(handle_w, rect.height()));
+            let end_rect = Rect::from_center_size(Pos2::new(x1, rect.center().y), Vec2::new(handle_w, rect.height()));
+            painter.rect_filled(start_rect, 2.0, Color32::WHITE);
+            painter.rect_filled(end_rect, 2.0, Color32::WHITE);
+
+            let start_resp = ui.interact(start_rect, ui.id().with("trim_start"), Sense::drag());
+            let end_resp = ui.interact(end_rect, ui.id().with("trim_end"), Sense::drag());
+            // The body is everything inside the selection, minus the two
+            // handle strips: dragging it means "pick up this cut and throw
+            // it at the timeline", not "resize the selection".
+            let body_rect = sel_rect.shrink2(Vec2::new(handle_w, 0.0));
+            let body_resp = ui.interact(body_rect, ui.id().with("trim_body"), Sense::drag());
+
+            if start_resp.dragged() {
+                self.dragging_handle = Some(DragHandle::Start);
+            }
+            if end_resp.dragged() {
+                self.dragging_handle = Some(DragHandle::End);
+            }
+            if start_resp.drag_stopped() || end_resp.drag_stopped() {
+                self.dragging_handle = None;
+            }
+
+            if let Some(pos) = ui.ctx().pointer_latest_pos() {
+                match self.dragging_handle {
+                    Some(DragHandle::Start) => {
+                        let new_start = x_to_frame(pos.x);
+                        self.selection = Some(TrimRange::new_clamped(new_start, sel.end, total));
+                        events.selection_changed = true;
+                    }
+                    Some(DragHandle::End) => {
+                        let new_end = x_to_frame(pos.x);
+                        self.selection = Some(TrimRange::new_clamped(sel.start, new_end, total));
+                        events.selection_changed = true;
+                    }
+                    None => {}
+                }
+            }
+
+            // Native OS drag starts the instant the body-drag gesture is
+            // recognized (egui already applies its own small movement
+            // threshold before reporting `drag_started`), matching how
+            // Explorer/Edison-style drags feel: press, move a few pixels,
+            // and the OS takes over.
+            if body_resp.drag_started() {
+                events.export_drag_started = true;
+            }
+        }
+
+        // Click-drag on empty waveform area (not on an existing selection)
+        // starts a brand new selection.
+        let bg_resp = ui.interact(rect, ui.id().with("waveform_bg"), Sense::click_and_drag());
+        if bg_resp.drag_started() {
+            if let Some(pos) = bg_resp.interact_pointer_pos() {
+                let already_inside = self
+                    .selection
+                    .map(|s| pos.x >= frame_to_x(s.start) && pos.x <= frame_to_x(s.end))
+                    .unwrap_or(false);
+                if !already_inside {
+                    let f = x_to_frame(pos.x);
+                    self.selection = Some(TrimRange::new_clamped(f, f, total));
+                    self.dragging_handle = Some(DragHandle::End);
+                    events.selection_changed = true;
+                }
+            }
+        }
+
+        events
+    }
+}
+
+impl Default for EditorState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
