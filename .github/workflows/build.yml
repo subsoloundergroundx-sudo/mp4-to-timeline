@@ -7,6 +7,9 @@ on:
     branches: [main]
   workflow_dispatch: {}
 
+permissions:
+  contents: write
+
 jobs:
   # mp4_to_timeline_core (trim math + WAV read/write) has zero GUI/CLAP/
   # Windows dependencies on purpose, so it builds and tests on plain Linux
@@ -44,6 +47,8 @@ jobs:
           ./ffmpeg.exe -version
 
       - name: Build CLAP plugin (release)
+        env:
+          BUILD_ID: ${{ github.run_number }}
         run: cargo build --release --package mp4_to_timeline
 
       - name: Stage plugin bundle
@@ -58,3 +63,14 @@ jobs:
         with:
           name: MP4-to-Timeline-windows
           path: dist/MP4ToTimeline
+
+      - name: Publish rolling "latest" release (plugin auto-update)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          Set-Content -NoNewline -Path version.txt -Value "${{ github.run_number }}"
+          gh release delete latest --cleanup-tag --yes 2>$null
+          $global:LASTEXITCODE = 0
+          gh release create latest "dist/MP4ToTimeline/MP4ToTimeline.clap" version.txt --title "Latest build" --notes "Auto-update build ${{ github.run_number }}" --target "${{ github.sha }}"

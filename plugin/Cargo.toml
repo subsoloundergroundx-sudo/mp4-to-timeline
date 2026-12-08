@@ -13,7 +13,7 @@ name = "mp4_to_timeline"
 mp4_to_timeline_core = { path = "../core" }
 nice-plug = { version = "0.4", default-features = false, features = ["editor"] }
 nice-plug-egui = "0.6"
-egui = { version = "0.37", default-features = false, features = ["bytemuck"] }
+egui = { version = "0.37", default-features = false, features = ["bytemuck", "default_fonts"] }
 rfd = "0.15"            # native file picker (local files only, no network)
 anyhow = "1"
 log = "0.4"
@@ -23,6 +23,7 @@ windows-core = "0.58"
 windows = { version = "0.58", features = [
     "Win32_Foundation",
     "implement",
+    "Win32_System_LibraryLoader",
     "Win32_Graphics_Gdi",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",

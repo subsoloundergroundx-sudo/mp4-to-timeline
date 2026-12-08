@@ -11,6 +11,7 @@
 
 mod drag_export;
 mod gui;
+mod updater;
 
 use gui::EditorState;
 use mp4_to_timeline_core::{audio_extract, trim};
@@ -38,8 +39,8 @@ impl Default for Mp4ToTimeline {
             params: Arc::new(PluginParams::default()),
             window_state: EguiEditorState::from_size(LogicalSize::new(820.0, 520.0), 1.0),
             editor_state: Arc::new(Mutex::new(EditorState::new())),
-            plugin_dir: std::env::current_exe()
-                .ok()
+            // Folder of this .clap (where ffmpeg.exe lives), NOT the host's exe folder.
+            plugin_dir: updater::dll_path()
                 .and_then(|p| p.parent().map(|p| p.to_path_buf()))
                 .unwrap_or_default(),
         }
@@ -71,6 +72,8 @@ impl Plugin for Mp4ToTimeline {
     }
 
     fn editor(&mut self, _async_executor: AsyncExecutor<Self>) -> Option<Self::Editor> {
+        static CHECK_ONCE: std::sync::Once = std::sync::Once::new();
+        CHECK_ONCE.call_once(updater::spawn_check);
         create_egui_editor(
             self.window_state.clone(),
             RepaintNotifier::default(),
@@ -141,6 +144,9 @@ fn draw_ui(ui: &mut egui::Ui, state: &Arc<Mutex<EditorState>>, plugin_dir: &std:
             }
         }
         ui.label("Arraste o trecho selecionado para a timeline do FL Studio.");
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.weak(format!("build {} - {}", updater::build_id(), updater::status()));
+        });
     });
 
     ui.separator();
@@ -170,7 +176,7 @@ fn export_current_selection(state: &mut EditorState, plugin_dir: &std::path::Pat
     if let Some(selection) = state.selection {
         if !selection.is_empty() {
             let cut = trim::apply_trim(&state.samples, state.channels, selection);
-            let export_path = plugin_dir.join("mp4_to_timeline_last_cut.wav");
+            let export_path = std::env::temp_dir().join("mp4_to_timeline_last_cut.wav");
             if audio_extract::write_trimmed_wav(&export_path, &cut, state.channels, state.sample_rate).is_ok() {
                 state.last_export_path = Some(export_path);
             }
