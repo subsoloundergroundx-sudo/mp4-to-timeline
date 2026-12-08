@@ -59,6 +59,19 @@ jobs:
           Copy-Item ffmpeg.exe dist/MP4ToTimeline/ffmpeg.exe
           Copy-Item README.md dist/MP4ToTimeline/README.md
 
+      - name: Build installer (Inno Setup)
+        shell: pwsh
+        run: |
+          choco install innosetup --no-progress -y
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          & $iscc "/DMyAppVersion=0.1.${{ github.run_number }}" installer\MP4ToTimeline.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC falhou" }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MP4-to-Timeline-installer
+          path: dist/MP4ToTimeline-Setup.exe
+
       - uses: actions/upload-artifact@v4
         with:
           name: MP4-to-Timeline-windows
@@ -73,11 +86,12 @@ jobs:
           Set-Content -NoNewline -Path version.txt -Value "${{ github.run_number }}"
           gh release delete latest --cleanup-tag --yes 2>$null
           $global:LASTEXITCODE = 0
-          gh release create latest "dist/MP4ToTimeline/MP4ToTimeline.clap" version.txt --title "Latest build" --notes "Auto-update build ${{ github.run_number }}" --target "${{ github.sha }}"
+          gh release create latest "dist/MP4ToTimeline/MP4ToTimeline.clap" "dist/MP4ToTimeline-Setup.exe" version.txt --title "Latest build" --notes "Auto-update build ${{ github.run_number }}" --target "${{ github.sha }}"
 
   # App Android (pasta android/): descobre o plugin na Wi-Fi, pareia e envia
   # o MP4 pelo menu "Compartilhar com...". Build debug, sem assinatura.
   android-apk:
+    needs: vst-windows
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -99,3 +113,12 @@ jobs:
         with:
           name: MP4-to-Timeline-debug-apk
           path: android/app/build/outputs/apk/debug/*.apk
+
+      - name: Publish APK to "latest" release (public download)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cp android/app/build/outputs/apk/debug/app-debug.apk MP4ToTimeline.apk
+          gh release upload latest MP4ToTimeline.apk --clobber
