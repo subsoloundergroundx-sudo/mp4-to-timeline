@@ -230,16 +230,8 @@ impl EditorState {
             egui::FontId::proportional(18.0),
             Color32::WHITE,
         );
-        let grip_resp = ui.interact(grip, ui.id().with("export_grip"), Sense::click_and_drag());
-        if grip_resp.drag_started() {
-            // Arrasto direto do ícone para a timeline (com registro em diag.log).
-            events.export_drag_started = true;
-        }
-        if grip_resp.clicked() {
-            if let Some(path) = self.last_export_path.clone() {
-                reveal_in_explorer(&path);
-            }
-        }
+        // Ícone de arrastar: a parte de baixo do desenho (abaixo).
+
 
 
         // --- Selection overlay + handles + the "drag this out" body ---
@@ -293,13 +285,21 @@ impl EditorState {
                 }
             }
 
-            // Native OS drag starts the instant the body-drag gesture is
-            // recognized (egui already applies its own small movement
-            // threshold before reporting `drag_started`), matching how
-            // Explorer/Edison-style drags feel: press, move a few pixels,
-            // and the OS takes over.
-            // Sem exportação por arrasto (derrubava o host): use o ícone ≡.
-            let _ = body_resp;
+            // Arrastar o corpo da seleção exporta o trecho cortado para a timeline.
+            if body_resp.drag_started() {
+                events.export_drag_started = true;
+            }
+        }
+
+        // Ícone de arrastar por último: fica por cima da seleção, que cobre o canto.
+        let grip_resp = ui.interact(grip, ui.id().with("export_grip"), Sense::click_and_drag());
+        if grip_resp.drag_started() {
+            events.export_drag_started = true;
+        }
+        if grip_resp.clicked() {
+            if let Some(path) = self.last_export_path.clone() {
+                reveal_in_explorer(&path);
+            }
         }
 
         events
