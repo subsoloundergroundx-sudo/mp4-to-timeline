@@ -220,6 +220,24 @@ impl EditorState {
             events.export_drag_started = true;
         }
 
+        // Ícone de arrastar no canto: segure aqui e arraste para a timeline.
+        let grip = Rect::from_min_size(
+            Pos2::new(rect.right() - 40.0, rect.top() + 6.0),
+            Vec2::new(34.0, 24.0),
+        );
+        painter.rect_filled(grip, 6.0, Color32::from_rgba_unmultiplied(90, 200, 230, 110));
+        painter.text(
+            grip.center(),
+            egui::Align2::CENTER_CENTER,
+            "≡",
+            egui::FontId::proportional(18.0),
+            Color32::WHITE,
+        );
+        let grip_resp = ui.interact(grip, ui.id().with("export_grip"), Sense::drag());
+        if grip_resp.drag_started() {
+            events.export_drag_started = true;
+        }
+
         // --- Selection overlay + handles + the "drag this out" body ---
         if let Some(sel) = self.selection {
             let x0 = frame_to_x(sel.start).max(rect.left());
