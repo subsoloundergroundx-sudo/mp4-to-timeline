@@ -29,6 +29,9 @@ pub struct EditorState {
     view_end: usize,
 
     dragging_handle: Option<DragHandle>,
+    /// Picos por coluna de pixel, guardados para não recalcular o áudio
+    /// inteiro a cada quadro (era isso que travava a seleção).
+    pub peak_cache: Option<((usize, usize, usize, usize), Vec<f32>)>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -61,11 +64,50 @@ impl EditorState {
             view_start: 0,
             view_end: 0,
             dragging_handle: None,
+            peak_cache: None,
         }
     }
 
     pub fn total_frames(&self) -> usize {
         mp4_to_timeline_core::trim::frame_count(&self.samples, self.channels.max(1))
+    }
+
+    /// Um pico por coluna de pixel da janela visível. Calculado uma vez por
+    /// zoom/tamanho e reaproveitado nos quadros seguintes. Função livre (e não
+    /// método) para o desenho poder usar os outros campos ao mesmo tempo.
+    fn compute_peaks(
+        samples: &[f32],
+        cache: &mut Option<((usize, usize, usize, usize), Vec<f32>)>,
+        view_start: usize,
+        view_len: usize,
+        px_w: usize,
+        total: usize,
+        channels: usize,
+    ) -> Vec<f32> {
+        let key = (view_start, view_len, px_w, total);
+        if let Some((k, v)) = cache.as_ref() {
+            if *k == key {
+                return v.clone();
+            }
+        }
+        let mut out = vec![0.0f32; px_w];
+        for px in 0..px_w {
+            let f0 = view_start + (px as f32 / px_w as f32 * view_len as f32) as usize;
+            let f1 = view_start + (((px + 1) as f32 / px_w as f32) * view_len as f32) as usize;
+            let f1 = f1.max(f0 + 1).min(total);
+            let mut peak = 0.0f32;
+            for f in f0..f1 {
+                let base = f * channels;
+                for c in 0..channels {
+                    if let Some(s) = samples.get(base + c) {
+                        peak = peak.max(s.abs());
+                    }
+                }
+            }
+            out[px] = peak;
+        }
+        *cache = Some((key, out.clone()));
+        out
     }
 
     /// Call once right after loading a new video's audio, so the zoom
@@ -152,19 +194,17 @@ impl EditorState {
             let mid_y = rect.center().y;
             let half_h = rect.height() * 0.45;
             let px_w = rect.width().max(1.0) as usize;
+            let peaks = Self::compute_peaks(
+                &self.samples,
+                &mut self.peak_cache,
+                self.view_start,
+                (self.view_end - self.view_start).max(1),
+                px_w,
+                total,
+                channels,
+            );
             for px in 0..px_w {
-                let f0 = self.view_start + (px as f32 / px_w as f32 * view_len) as usize;
-                let f1 = self.view_start + (((px + 1) as f32 / px_w as f32) * view_len) as usize;
-                let f1 = f1.max(f0 + 1).min(total);
-                let mut peak = 0.0f32;
-                for f in f0..f1 {
-                    let base = f * channels;
-                    for c in 0..channels {
-                        if let Some(s) = self.samples.get(base + c) {
-                            peak = peak.max(s.abs());
-                        }
-                    }
-                }
+                let peak = peaks[px];
                 let x = rect.left() + px as f32;
                 painter.line_segment(
                     [Pos2::new(x, mid_y - peak * half_h), Pos2::new(x, mid_y + peak * half_h)],

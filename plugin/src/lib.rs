@@ -237,6 +237,7 @@ fn load_video_in_background(shared: Arc<Mutex<EditorState>>, plugin_dir: PathBuf
         match result {
             Ok(Ok(extracted)) => {
                 let mut state = shared.lock().unwrap_or_else(|p| p.into_inner());
+                state.peak_cache = None;
                 state.samples = extracted.samples;
                 state.channels = extracted.channels;
                 state.sample_rate = extracted.sample_rate;

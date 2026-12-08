@@ -18,6 +18,7 @@
             android:name=".ShareActivity"
             android:exported="true"
             android:label="MP4 to Timeline"
+            android:screenOrientation="portrait"
             android:windowSoftInputMode="adjustResize">
 
             <!-- Abre pelo ícone do app: pareamento e biblioteca -->
