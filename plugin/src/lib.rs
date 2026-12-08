@@ -14,13 +14,34 @@ mod gui;
 mod updater;
 
 use gui::EditorState;
-use mp4_to_timeline_core::{audio_extract, trim};
+use mp4_to_timeline_core::{audio_extract, phone_link, trim};
 use nice_plug::context::gui::GuiContext;
 use nice_plug::editor::dpi::LogicalSize;
 use nice_plug::prelude::*;
 use nice_plug_egui::{create_egui_editor, EguiEditor, EguiEditorState, EguiNiceSettings, NiceEguiApp, RepaintNotifier};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+
+/// Phone->PC receiver (started once per process, when the first editor opens).
+static LINK: std::sync::OnceLock<Option<phone_link::PhoneLink>> = std::sync::OnceLock::new();
+
+fn link() -> Option<&'static phone_link::PhoneLink> {
+    LINK.get_or_init(|| {
+        let base = std::env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir)
+            .join("MP4ToTimeline");
+        phone_link::PhoneLink::start(phone_link::Config {
+            tcp_port: phone_link::DEFAULT_TCP_PORT,
+            udp_port: phone_link::DEFAULT_UDP_PORT,
+            inbox_dir: std::env::temp_dir().join("mp4_to_timeline_inbox"),
+            store_path: base.join("paired.txt"),
+            pc_name: std::env::var("COMPUTERNAME").unwrap_or_else(|_| "PC".into()),
+        })
+        .ok()
+    })
+    .as_ref()
+}
 
 pub struct Mp4ToTimeline {
     params: Arc<PluginParams>,
@@ -74,6 +95,7 @@ impl Plugin for Mp4ToTimeline {
     fn editor(&mut self, _async_executor: AsyncExecutor<Self>) -> Option<Self::Editor> {
         static CHECK_ONCE: std::sync::Once = std::sync::Once::new();
         CHECK_ONCE.call_once(updater::spawn_check);
+        let _ = link();
         create_egui_editor(
             self.window_state.clone(),
             RepaintNotifier::default(),
@@ -131,23 +153,44 @@ impl NiceEguiApp for Mp4Gui {
     }
 }
 
-fn draw_ui(ui: &mut egui::Ui, state: &Arc<Mutex<EditorState>>, plugin_dir: &std::path::Path) {
-    let mut state = state.lock().unwrap();
+fn draw_ui(ui: &mut egui::Ui, shared: &Arc<Mutex<EditorState>>, plugin_dir: &std::path::Path) {
+    // Nunca bloquear o desenho com diálogo ou extração: rodam em thread própria.
+    let shared = shared.clone();
+    let mut state = shared.lock().unwrap_or_else(|p| p.into_inner());
 
     ui.horizontal(|ui| {
         if ui.button("Abrir MP4 local...").clicked() {
-            if let Some(path) = rfd::FileDialog::new()
-                .add_filter("Video", &["mp4", "mov", "mkv", "m4v"])
-                .pick_file()
-            {
-                load_video(&mut state, plugin_dir, path);
-            }
+            let shared = shared.clone();
+            let dir = plugin_dir.to_path_buf();
+            std::thread::spawn(move || {
+                if let Some(path) = rfd::FileDialog::new()
+                    .add_filter("Video", &["mp4", "mov", "mkv", "m4v"])
+                    .pick_file()
+                {
+                    load_video_in_background(shared, dir, path);
+                }
+            });
         }
         ui.label("Arraste o trecho selecionado para a timeline do FL Studio.");
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.weak(format!("build {} - {}", updater::build_id(), updater::status()));
         });
     });
+
+    if let Some(link) = link() {
+        if let Some(path) = link.take_received().pop() {
+            load_video_in_background(shared.clone(), plugin_dir.to_path_buf(), path);
+        }
+        let ip = phone_link::local_ip().map(|i| i.to_string()).unwrap_or_else(|| "?".into());
+        ui.weak(format!(
+            "Celular: app MP4 to Timeline -> {}:{} | codigo de pareamento {} | {}",
+            ip,
+            link.tcp_port(),
+            link.code(),
+            link.status()
+        ));
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+    }
 
     ui.separator();
 
@@ -184,27 +227,34 @@ fn export_current_selection(state: &mut EditorState, plugin_dir: &std::path::Pat
     }
 }
 
-fn load_video(state: &mut EditorState, plugin_dir: &std::path::Path, video_path: PathBuf) {
-    let ffmpeg = audio_extract::locate_ffmpeg(plugin_dir);
-    match audio_extract::extract_audio(&ffmpeg, &video_path) {
-        Ok(extracted) => {
-            state.samples = extracted.samples;
-            state.channels = extracted.channels;
-            state.sample_rate = extracted.sample_rate;
-            state.video_path = Some(video_path);
-            state.reset_view_to_full();
+/// Extrai o áudio numa thread própria. Um erro ou pânico aqui não derruba o host.
+fn load_video_in_background(shared: Arc<Mutex<EditorState>>, plugin_dir: PathBuf, video_path: PathBuf) {
+    std::thread::spawn(move || {
+        let ffmpeg = audio_extract::locate_ffmpeg(&plugin_dir);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            audio_extract::extract_audio(&ffmpeg, &video_path)
+        }));
+        match result {
+            Ok(Ok(extracted)) => {
+                let mut state = shared.lock().unwrap_or_else(|p| p.into_inner());
+                state.samples = extracted.samples;
+                state.channels = extracted.channels;
+                state.sample_rate = extracted.sample_rate;
+                state.video_path = Some(video_path);
+                state.reset_view_to_full();
 
-            // Selection starts covering the whole audio: drag without
-            // touching the handles to throw everything at the timeline.
-            let total = state.total_frames();
-            state.selection = trim::TrimRange::new(0, total, total).ok();
-            state.last_export_path = None;
-            export_current_selection(state, plugin_dir);
+                // Selection starts covering the whole audio: drag without
+                // touching the handles to throw everything at the timeline.
+                let total = state.total_frames();
+                state.selection = trim::TrimRange::new(0, total, total).ok();
+                state.last_export_path = None;
+                export_current_selection(&mut state, &plugin_dir);
+            }
+            Ok(Err(e)) => log::error!("falha ao extrair audio do MP4 local: {e:#}"),
+            Err(_) => log::error!("pânico ao extrair audio do MP4 local"),
         }
-        Err(e) => {
-            log::error!("falha ao extrair audio do MP4 local: {e:#}");
-        }
-    }
+    });
 }
+
 
 nice_export_clap!(Mp4ToTimeline);
