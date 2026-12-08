@@ -41,26 +41,35 @@ pub fn extract_audio(ffmpeg_path: &Path, input_path: &Path) -> Result<ExtractedA
         .context("failed to create temp WAV file")?;
     let tmp_path = tmp.path().to_path_buf();
 
-    let status = Command::new(ffmpeg_path)
-        .args([
-            "-y",
-            "-i",
-        ])
+    let mut cmd = Command::new(ffmpeg_path);
+    cmd.args(["-y", "-i"])
         .arg(input_path)
         .args([
             "-vn",              // drop video, audio only
             "-ar", "48000",
             "-ac", "2",
-            "-sample_fmt", "flt",
+            "-c:a", "pcm_f32le", // 32-bit float WAV (sample_fmt não serve para WAV)
             "-f", "wav",
         ])
         .arg(&tmp_path)
-        .status()
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW: nada de janela de console
+    }
+    let output = cmd
+        .output()
         .context("failed to launch ffmpeg — is it bundled next to the plugin?")?;
 
-    if !status.success() {
-        bail!("ffmpeg exited with status {status}");
+    if !output.status.success() {
+        let err = String::from_utf8_lossy(&output.stderr);
+        let last: Vec<&str> = err.lines().rev().take(3).collect();
+        bail!("ffmpeg falhou ({}): {}", output.status, last.join(" | "));
     }
+
 
     let mut reader = hound::WavReader::open(&tmp_path).context("failed to read extracted WAV")?;
     let spec = reader.spec();
