@@ -11,10 +11,10 @@ use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
 
 use windows::core::implement;
-use windows::Win32::Foundation::{HGLOBAL, POINT};
+use windows::Win32::Foundation::{HGLOBAL, POINT, S_FALSE, S_OK};
 use windows::Win32::System::Com::{
-    IDataObject, IDataObject_Impl, FORMATETC,
-    TYMED_HGLOBAL,
+    IDataObject, IDataObject_Impl, IEnumFORMATETC, IEnumFORMATETC_Impl, DVASPECT_CONTENT,
+    FORMATETC, TYMED_HGLOBAL,
 };
 use windows::Win32::System::Com::{STGMEDIUM, STGMEDIUM_0};
 use windows::Win32::System::Ole::{
@@ -122,8 +122,14 @@ impl IDataObject_Impl for FileDataObject_Impl {
     }
 
     fn EnumFormatEtc(&self, direction: u32) -> windows::core::Result<windows::Win32::System::Com::IEnumFORMATETC> {
-        let _ = direction;
-        Err(windows::core::Error::from(windows::Win32::Foundation::E_NOTIMPL))
+        // DATADIR_GET (1): o FL pergunta quais formatos existem. Sem isso ele
+        // recusa o drop (cursor proibido). Devolvemos só CF_HDROP.
+        if direction == 1 {
+            let e: IEnumFORMATETC = FormatEnum { pos: std::cell::Cell::new(0) }.into();
+            Ok(e)
+        } else {
+            Err(windows::core::Error::from(windows::Win32::Foundation::E_NOTIMPL))
+        }
     }
 
     fn DAdvise(&self, _format: *const FORMATETC, _flags: u32, _sink: Option<&windows::Win32::System::Com::IAdviseSink>) -> windows::core::Result<u32> {
@@ -136,6 +142,61 @@ impl IDataObject_Impl for FileDataObject_Impl {
 
     fn EnumDAdvise(&self) -> windows::core::Result<windows::Win32::System::Com::IEnumSTATDATA> {
         Err(windows::core::Error::from(windows::Win32::Foundation::E_NOTIMPL))
+    }
+}
+
+/// Formato único que o arrasto oferece: CF_HDROP em HGLOBAL.
+fn hdrop_format() -> FORMATETC {
+    FORMATETC {
+        cfFormat: windows::Win32::System::Ole::CF_HDROP.0 as u16,
+        ptd: std::ptr::null_mut(),
+        dwAspect: DVASPECT_CONTENT.0 as u32,
+        lindex: -1,
+        tymed: TYMED_HGLOBAL.0 as u32,
+    }
+}
+
+/// Enumerador de formatos (IEnumFORMATETC). O FL só aceita o drop se isso
+/// responder: Next precisa preencher pceltFetched com a quantidade entregue.
+#[implement(IEnumFORMATETC)]
+struct FormatEnum {
+    pos: std::cell::Cell<u32>,
+}
+
+impl IEnumFORMATETC_Impl for FormatEnum_Impl {
+    fn Next(&self, celt: u32, rgelt: *mut FORMATETC, pceltfetched: *mut u32) -> windows::core::HRESULT {
+        let mut fetched = 0u32;
+        if celt >= 1 && self.pos.get() == 0 && !rgelt.is_null() {
+            unsafe { *rgelt = hdrop_format(); }
+            self.pos.set(1);
+            fetched = 1;
+        }
+        if !pceltfetched.is_null() {
+            unsafe { *pceltfetched = fetched; }
+        }
+        if fetched == celt { S_OK } else { S_FALSE }
+    }
+
+    fn Skip(&self, celt: u32) -> windows::core::Result<()> {
+        let p = self.pos.get();
+        if p.saturating_add(celt) <= 1 {
+            self.pos.set(p + celt);
+            Ok(())
+        } else {
+            self.pos.set(1);
+            // Fim da lista: S_FALSE como código de retorno.
+            Err(windows::core::Error::from(S_FALSE))
+        }
+    }
+
+    fn Reset(&self) -> windows::core::Result<()> {
+        self.pos.set(0);
+        Ok(())
+    }
+
+    fn Clone(&self) -> windows::core::Result<IEnumFORMATETC> {
+        let e: IEnumFORMATETC = FormatEnum { pos: std::cell::Cell::new(self.pos.get()) }.into();
+        Ok(e)
     }
 }
 
