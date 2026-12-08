@@ -213,12 +213,9 @@ impl EditorState {
             }
         }
 
-        // Arrastar na waveform já arrasta o áudio (todo, ou o trecho atual)
-        // direto para a timeline. Não cria seleção nova: nada de selecionar.
-        let bg_resp = ui.interact(rect, ui.id().with("waveform_bg"), Sense::click_and_drag());
-        if bg_resp.drag_started() {
-            events.export_drag_started = true;
-        }
+        // Arrastar no fundo não exporta mais: o arrasto direto do plugin
+        // derrubava o host. Use o ícone ≡ (abre o Explorer com o WAV).
+
 
         // Ícone de arrastar no canto: segure aqui e arraste para a timeline.
         let grip = Rect::from_min_size(
@@ -233,10 +230,13 @@ impl EditorState {
             egui::FontId::proportional(18.0),
             Color32::WHITE,
         );
-        let grip_resp = ui.interact(grip, ui.id().with("export_grip"), Sense::drag());
-        if grip_resp.drag_started() {
-            events.export_drag_started = true;
+        let grip_resp = ui.interact(grip, ui.id().with("export_grip"), Sense::click());
+        if grip_resp.clicked() {
+            if let Some(path) = self.last_export_path.clone() {
+                reveal_in_explorer(&path);
+            }
         }
+
 
         // --- Selection overlay + handles + the "drag this out" body ---
         if let Some(sel) = self.selection {
@@ -294,13 +294,20 @@ impl EditorState {
             // threshold before reporting `drag_started`), matching how
             // Explorer/Edison-style drags feel: press, move a few pixels,
             // and the OS takes over.
-            if body_resp.drag_started() {
-                events.export_drag_started = true;
-            }
+            // Sem exportação por arrasto (derrubava o host): use o ícone ≡.
+            let _ = body_resp;
         }
 
         events
     }
+}
+
+/// Abre o Explorer com o WAV selecionado. Você arrasta de lá para a timeline:
+/// arrasto vindo do Explorer é o caminho que o FL aceita sem derrubar o host.
+fn reveal_in_explorer(path: &std::path::Path) {
+    let _ = std::process::Command::new("explorer")
+        .arg(format!("/select,{}", path.display()))
+        .spawn();
 }
 
 impl Default for EditorState {
