@@ -53,8 +53,12 @@ impl Plugin for Mp4ToTimeline {
     const EMAIL: &'static str = "";
     const VERSION: &'static str = env!("CARGO_PKG_VERSION");
 
-    // No audio ports: nothing is processed live.
-    const AUDIO_IO_LAYOUTS: &'static [AudioIOLayout] = &[];
+    // Stereo output only (silent): hosts like FL Studio ignore plugins that expose no audio ports.
+    const AUDIO_IO_LAYOUTS: &'static [AudioIOLayout] = &[AudioIOLayout {
+        main_input_channels: None,
+        main_output_channels: std::num::NonZeroU32::new(2),
+        ..AudioIOLayout::const_default()
+    }];
 
     const MIDI_INPUT: MidiConfig = MidiConfig::None;
 
@@ -81,10 +85,13 @@ impl Plugin for Mp4ToTimeline {
 
     fn process(
         &mut self,
-        _buffer: &mut Buffer,
+        buffer: &mut Buffer,
         _aux: &mut AuxiliaryBuffers,
         _context: &mut impl ProcessContext<Self>,
     ) -> ProcessStatus {
+        for ch in buffer.as_slice() {
+            ch.fill(0.0);
+        }
         ProcessStatus::Normal
     }
 }
@@ -95,7 +102,7 @@ impl ClapPlugin for Mp4ToTimeline {
         Some("Drop a local MP4, trim its audio like Edison, drag the cut onto the timeline.");
     const CLAP_MANUAL_URL: Option<&'static str> = None;
     const CLAP_SUPPORT_URL: Option<&'static str> = None;
-    const CLAP_FEATURES: &'static [ClapFeature] = &[ClapFeature::Utility, ClapFeature::Stereo];
+    const CLAP_FEATURES: &'static [ClapFeature] = &[ClapFeature::Instrument, ClapFeature::Utility, ClapFeature::Stereo];
 }
 
 pub struct Mp4Gui {
