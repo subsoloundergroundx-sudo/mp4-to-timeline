@@ -11,6 +11,7 @@ use anyhow::Result;
 use std::path::Path;
 
 #[cfg(target_os = "windows")]
+#[path = "win_drag_source.rs"]
 mod win_drag_source;
 
 /// Starts a native file drag for `wav_path`. Must be called from the UI

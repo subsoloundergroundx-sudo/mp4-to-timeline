@@ -1,58 +1,42 @@
-//! MP4 to Timeline — a CLAP plugin (Windows only).
+//! MP4 to Timeline - a CLAP plugin (Windows only).
 //!
 //! Drop a local MP4 onto the plugin, trim its audio in an Edison-style
 //! editor, and drag the cut straight onto the FL Studio timeline as a
-//! native file drag (no "render to disk then import" round trip).
+//! native file drag.
 //!
-//! Module layout:
-//! - `trim`          pure sample-range math, unit-tested headlessly (Linux CI)
-//! - `audio_extract`  shells out to the bundled ffmpeg.exe, local files only
-//! - `gui`            egui drawing: video strip + waveform + trim handles
-//! - `drag_export`    Windows OLE drag source so the DAW accepts the drop
-//!
-//! Like Multi Code Compress and Comp Dynamics EQ before it, the CLAP
-//! host-glue below can only be checked against the `nice-plug` API by
-//! reading, not by compiling here — this sandbox has no CLAP host and no
-//! Windows toolchain. The `trim` and `audio_extract` modules ARE compiled
-//! and unit-tested for real (see their `#[cfg(test)]` blocks); treat the
-//! glue below as reviewed-but-unverified until the Windows CI build passes.
+//! Modules:
+//! - `gui`          egui drawing: video strip + waveform + trim handles
+//! - `drag_export`  Windows OLE drag source so the DAW accepts the drop
+//! - core crate     trim math + ffmpeg audio extraction (tested on Linux CI)
 
 mod drag_export;
 mod gui;
 
 use gui::EditorState;
 use mp4_to_timeline_core::{audio_extract, trim};
+use nice_plug::context::gui::GuiContext;
+use nice_plug::editor::dpi::LogicalSize;
 use nice_plug::prelude::*;
+use nice_plug_egui::{create_egui_editor, EguiEditor, EguiEditorState, EguiNiceSettings, NiceEguiApp, RepaintNotifier};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 pub struct Mp4ToTimeline {
     params: Arc<PluginParams>,
+    window_state: Arc<EguiEditorState>,
     editor_state: Arc<Mutex<EditorState>>,
     plugin_dir: PathBuf,
-    // The exported WAV path lives in `EditorState::last_export_path`
-    // instead (see gui.rs) — it needs to be reachable from the same place
-    // that draws the waveform and handles the drag gesture.
 }
 
-#[derive(Params)]
-pub struct PluginParams {
-    // No audio-processing parameters: this plugin produces no live signal
-    // of its own (it's an import/edit utility, like Edison), so CLAP's
-    // audio-ports extension reports zero output ports. Kept as a struct
-    // for forward compatibility (e.g. a future "preview gain" knob).
-}
-
-impl Default for PluginParams {
-    fn default() -> Self {
-        Self {}
-    }
-}
+/// No audio-processing parameters: this plugin is an import/edit utility.
+#[derive(Params, Default)]
+pub struct PluginParams {}
 
 impl Default for Mp4ToTimeline {
     fn default() -> Self {
         Self {
             params: Arc::new(PluginParams::default()),
+            window_state: EguiEditorState::from_size(LogicalSize::new(820.0, 520.0), 1.0),
             editor_state: Arc::new(Mutex::new(EditorState::new())),
             plugin_dir: std::env::current_exe()
                 .ok()
@@ -62,33 +46,37 @@ impl Default for Mp4ToTimeline {
     }
 }
 
-impl ClapPlugin for Mp4ToTimeline {
-    const CLAP_ID: &'static str = "com.suwave.mp4-to-timeline";
-    const CLAP_DESCRIPTION: Option<&'static str> =
-        Some("Drop a local MP4, trim its audio like Edison, drag the cut onto the timeline.");
-    const CLAP_MANUAL_URL: Option<&'static str> = None;
-    const CLAP_SUPPORT_URL: Option<&'static str> = None;
-    const CLAP_FEATURES: &'static [ClapFeature] = &[ClapFeature::Utility, ClapFeature::Stereo];
-}
-
 impl Plugin for Mp4ToTimeline {
     const NAME: &'static str = "MP4 to Timeline";
-    const VENDOR: &'static str = "Suwave";
-    const VERSION: &'static str = env!("CARGO_PKG_VERSION");
-    const EMAIL: &'static str = "";
+    const VENDOR: &'static str = "subsolo";
     const URL: &'static str = "";
+    const EMAIL: &'static str = "";
+    const VERSION: &'static str = env!("CARGO_PKG_VERSION");
+
+    // No audio ports: nothing is processed live.
+    const AUDIO_IO_LAYOUTS: &'static [AudioIOLayout] = &[];
+
+    const MIDI_INPUT: MidiConfig = MidiConfig::None;
 
     type SysExMessage = ();
     type BackgroundTask = ();
+    type Editor = EguiEditor<Mp4Gui>;
 
     fn params(&self) -> Arc<dyn Params> {
         self.params.clone()
     }
 
-    /// No audio ports: this plugin never processes a live stream, so there
-    /// is nothing to report here (and nothing for `process()` to touch).
-    fn audio_io_layouts() -> &'static [AudioIOLayout] {
-        &[]
+    fn editor(&mut self, _async_executor: AsyncExecutor<Self>) -> Option<Self::Editor> {
+        create_egui_editor(
+            self.window_state.clone(),
+            RepaintNotifier::default(),
+            EguiNiceSettings::default().with_tile("MP4 to Timeline"),
+            Mp4Gui {
+                state: self.editor_state.clone(),
+                plugin_dir: self.plugin_dir.clone(),
+                _gui_ctx: None,
+            },
+        )
     }
 
     fn process(
@@ -97,83 +85,90 @@ impl Plugin for Mp4ToTimeline {
         _aux: &mut AuxiliaryBuffers,
         _context: &mut impl ProcessContext<Self>,
     ) -> ProcessStatus {
-        // No audio in, no audio out — the editor UI does all the work and
-        // exports via a native file drag (`drag_export.rs`), not via the
-        // CLAP audio stream.
         ProcessStatus::Normal
-    }
-
-    fn editor(&mut self, _async_executor: AsyncExecutor<Self>) -> Option<Box<dyn Editor>> {
-        let state = self.editor_state.clone();
-        let plugin_dir = self.plugin_dir.clone();
-        Some(create_egui_editor(state.clone(), move |ctx, _setter, state_handle| {
-            draw_ui(ctx, &state, &plugin_dir);
-            let _ = state_handle; // nice-plug's egui adapter passes this through
-        }))
     }
 }
 
-fn draw_ui(ctx: &egui::Context, state: &Arc<Mutex<EditorState>>, plugin_dir: &std::path::Path) {
-    egui::CentralPanel::default().show(ctx, |ui| {
-        let mut state = state.lock().unwrap();
+impl ClapPlugin for Mp4ToTimeline {
+    const CLAP_ID: &'static str = "com.subsolo.mp4-to-timeline";
+    const CLAP_DESCRIPTION: Option<&'static str> =
+        Some("Drop a local MP4, trim its audio like Edison, drag the cut onto the timeline.");
+    const CLAP_MANUAL_URL: Option<&'static str> = None;
+    const CLAP_SUPPORT_URL: Option<&'static str> = None;
+    const CLAP_FEATURES: &'static [ClapFeature] = &[ClapFeature::Utility, ClapFeature::Stereo];
+}
 
-        ui.horizontal(|ui| {
-            if ui.button("Abrir MP4 local…").clicked() {
-                if let Some(path) = rfd::FileDialog::new()
-                    .add_filter("Vídeo", &["mp4", "mov", "mkv", "m4v"])
-                    .pick_file()
-                {
-                    load_video(&mut state, plugin_dir, path);
-                }
-            }
-            ui.label("Arraste o resultado cortado direto para a timeline do FL Studio.");
-        });
+pub struct Mp4Gui {
+    state: Arc<Mutex<EditorState>>,
+    plugin_dir: PathBuf,
+    _gui_ctx: Option<GuiContext>,
+}
 
-        ui.separator();
+impl NiceEguiApp for Mp4Gui {
+    fn build(
+        &mut self,
+        egui_ctx: egui::Context,
+        nice_gui_ctx: GuiContext,
+        _frame: &mut nice_plug_egui::Frame,
+    ) -> Result<(), nice_plug_egui::baseview::HandlerError> {
+        self._gui_ctx = Some(nice_gui_ctx);
+        egui_ctx.set_visuals(egui::Visuals::dark());
+        Ok(())
+    }
 
-        let video_rect = ui.available_rect_before_wrap().shrink2(egui::vec2(0.0, 0.0));
-        let video_h = video_rect.height() * 0.5;
-        let (video_area, waveform_area) = {
-            let top = egui::Rect::from_min_size(video_rect.min, egui::vec2(video_rect.width(), video_h));
-            let bottom = egui::Rect::from_min_max(
-                egui::pos2(video_rect.min.x, top.max.y + 4.0),
-                video_rect.max,
-            );
-            (top, bottom)
-        };
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut nice_plug_egui::Frame) {
+        draw_ui(ui, &self.state, &self.plugin_dir);
+    }
+}
 
-        state.draw_video_strip(ui, video_area);
-        let wave_events = state.draw_waveform(ui, waveform_area);
+fn draw_ui(ui: &mut egui::Ui, state: &Arc<Mutex<EditorState>>, plugin_dir: &std::path::Path) {
+    let mut state = state.lock().unwrap();
 
-        if wave_events.selection_changed {
-            // Re-export the WAV on every handle move, so whatever gets
-            // dragged out always matches exactly what's on screen — covers
-            // both "I trimmed a piece" and "I didn't touch the handles, I
-            // want the whole thing" (selection defaults to the full range).
-            if let Some(selection) = state.selection {
-                if !selection.is_empty() {
-                    let cut = trim::apply_trim(&state.samples, state.channels, selection);
-                    if let Some(export_path) = export_scratch_path(plugin_dir) {
-                        if audio_extract::write_trimmed_wav(&export_path, &cut, state.channels, state.sample_rate).is_ok() {
-                            state.last_export_path = Some(export_path);
-                        }
-                    }
-                }
+    ui.horizontal(|ui| {
+        if ui.button("Abrir MP4 local...").clicked() {
+            if let Some(path) = rfd::FileDialog::new()
+                .add_filter("Video", &["mp4", "mov", "mkv", "m4v"])
+                .pick_file()
+            {
+                load_video(&mut state, plugin_dir, path);
             }
         }
-
-        // The user grabbed the selected region and started dragging it:
-        // hand the freshest exported WAV to the OS as a native file drag so
-        // the DAW accepts the drop onto its timeline, same as dragging a
-        // .wav in from Explorer.
-        if wave_events.export_drag_started {
-            if let Some(export_path) = state.last_export_path.clone() {
-                if let Err(e) = drag_export::begin_file_drag(&export_path) {
-                    log::error!("falha ao iniciar o drag nativo para a timeline: {e:#}");
-                }
-            }
-        }
+        ui.label("Arraste o trecho selecionado para a timeline do FL Studio.");
     });
+
+    ui.separator();
+
+    let area = ui.available_rect_before_wrap();
+    let video_h = area.height() * 0.5;
+    let video_area = egui::Rect::from_min_size(area.min, egui::vec2(area.width(), video_h));
+    let waveform_area = egui::Rect::from_min_max(egui::pos2(area.min.x, video_area.max.y + 4.0), area.max);
+
+    state.draw_video_strip(ui, video_area);
+    let wave_events = state.draw_waveform(ui, waveform_area);
+
+    if wave_events.selection_changed {
+        export_current_selection(&mut state, plugin_dir);
+    }
+
+    if wave_events.export_drag_started {
+        if let Some(export_path) = state.last_export_path.clone() {
+            if let Err(e) = drag_export::begin_file_drag(&export_path) {
+                log::error!("falha ao iniciar o drag nativo para a timeline: {e:#}");
+            }
+        }
+    }
+}
+
+fn export_current_selection(state: &mut EditorState, plugin_dir: &std::path::Path) {
+    if let Some(selection) = state.selection {
+        if !selection.is_empty() {
+            let cut = trim::apply_trim(&state.samples, state.channels, selection);
+            let export_path = plugin_dir.join("mp4_to_timeline_last_cut.wav");
+            if audio_extract::write_trimmed_wav(&export_path, &cut, state.channels, state.sample_rate).is_ok() {
+                state.last_export_path = Some(export_path);
+            }
+        }
+    }
 }
 
 fn load_video(state: &mut EditorState, plugin_dir: &std::path::Path, video_path: PathBuf) {
@@ -186,31 +181,17 @@ fn load_video(state: &mut EditorState, plugin_dir: &std::path::Path, video_path:
             state.video_path = Some(video_path);
             state.reset_view_to_full();
 
-            // Select the whole thing by default: if the user never touches
-            // the trim handles, dragging out still throws the full audio
-            // at the timeline, exactly as described ("ou se eu quiser
-            // jogar tudo, eu jogo tudo").
+            // Selection starts covering the whole audio: drag without
+            // touching the handles to throw everything at the timeline.
             let total = state.total_frames();
-            state.selection = mp4_to_timeline_core::trim::TrimRange::new(0, total, total).ok();
+            state.selection = trim::TrimRange::new(0, total, total).ok();
             state.last_export_path = None;
-
-            if let Some(selection) = state.selection {
-                let cut = trim::apply_trim(&state.samples, state.channels, selection);
-                if let Some(export_path) = export_scratch_path(plugin_dir) {
-                    if audio_extract::write_trimmed_wav(&export_path, &cut, state.channels, state.sample_rate).is_ok() {
-                        state.last_export_path = Some(export_path);
-                    }
-                }
-            }
+            export_current_selection(state, plugin_dir);
         }
         Err(e) => {
-            log::error!("falha ao extrair áudio do MP4 local: {e:#}");
+            log::error!("falha ao extrair audio do MP4 local: {e:#}");
         }
     }
 }
 
-fn export_scratch_path(plugin_dir: &std::path::Path) -> Option<PathBuf> {
-    Some(plugin_dir.join("mp4_to_timeline_last_cut.wav"))
-}
-
-nice_plug::clap_export!(Mp4ToTimeline);
+nice_export_clap!(Mp4ToTimeline);

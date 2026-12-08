@@ -13,9 +13,10 @@ use std::path::Path;
 use windows::core::implement;
 use windows::Win32::Foundation::{HGLOBAL, POINT};
 use windows::Win32::System::Com::{
-    IDataObject, IDataObject_Impl, DATADIR_GET, FORMATETC, STGMEDIUM, STGMEDIUM_0,
+    IDataObject, IDataObject_Impl, FORMATETC,
     TYMED_HGLOBAL,
 };
+use windows::Win32::System::Com::{STGMEDIUM, STGMEDIUM_0};
 use windows::Win32::System::Ole::{
     DoDragDrop, IDropSource, IDropSource_Impl, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_NONE,
 };
@@ -27,8 +28,8 @@ struct FileDropSource;
 
 impl IDropSource_Impl for FileDropSource_Impl {
     fn QueryContinueDrag(&self, escape_pressed: windows::Win32::Foundation::BOOL, key_state: MODIFIERKEYS_FLAGS) -> windows::core::HRESULT {
-        use windows::Win32::Foundation::{S_OK, S_FALSE};
-        use windows::Win32::System::Ole::DRAGDROP_S_CANCEL;
+        use windows::Win32::Foundation::S_OK;
+        use windows::Win32::Foundation::DRAGDROP_S_CANCEL;
         use windows::Win32::System::SystemServices::MK_LBUTTON;
 
         if escape_pressed.as_bool() {
@@ -36,14 +37,14 @@ impl IDropSource_Impl for FileDropSource_Impl {
         }
         if (key_state.0 & MK_LBUTTON.0) == 0 {
             // Button released: accept the drop where the cursor is.
-            return windows::Win32::System::Ole::DRAGDROP_S_DROP;
+            return windows::Win32::Foundation::DRAGDROP_S_DROP;
         }
         S_OK.into()
     }
 
     fn GiveFeedback(&self, _effect: DROPEFFECT) -> windows::core::HRESULT {
         // DRAGDROP_S_USEDEFAULTCURSORS: let the OS draw the normal drag cursor.
-        windows::Win32::System::Ole::DRAGDROP_S_USEDEFAULTCURSORS
+        windows::Win32::Foundation::DRAGDROP_S_USEDEFAULTCURSORS
     }
 }
 
@@ -111,8 +112,8 @@ impl IDataObject_Impl for FileDataObject_Impl {
         }
     }
 
-    fn GetCanonicalFormatEtc(&self, _in_format: *const FORMATETC) -> windows::core::Result<FORMATETC> {
-        Err(windows::core::Error::from(windows::Win32::Foundation::E_NOTIMPL))
+    fn GetCanonicalFormatEtc(&self, _in_format: *const FORMATETC, _out_format: *mut FORMATETC) -> windows::core::HRESULT {
+        windows::Win32::Foundation::E_NOTIMPL.into()
     }
 
     fn SetData(&self, _format: *const FORMATETC, _medium: *const STGMEDIUM, _release: windows::Win32::Foundation::BOOL) -> windows::core::Result<()> {
