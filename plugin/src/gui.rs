@@ -173,16 +173,11 @@ impl EditorState {
             }
         }
 
-        // Fundo da waveform primeiro: assim puxadores e corpo da seleção
-        // (registrados depois) ficam por cima e recebem o mouse.
+        // Arrastar na waveform já arrasta o áudio (todo, ou o trecho atual)
+        // direto para a timeline. Não cria seleção nova: nada de selecionar.
         let bg_resp = ui.interact(rect, ui.id().with("waveform_bg"), Sense::click_and_drag());
         if bg_resp.drag_started() {
-            if let Some(pos) = bg_resp.interact_pointer_pos() {
-                let f = x_to_frame(pos.x);
-                self.selection = Some(TrimRange::new_clamped(f, f, total));
-                self.dragging_handle = Some(DragHandle::End);
-                events.selection_changed = true;
-            }
+            events.export_drag_started = true;
         }
 
         // --- Selection overlay + handles + the "drag this out" body ---
