@@ -88,6 +88,13 @@ class ShareActivity : Activity() {
             then()
             return
         }
+        // PC já conhecido (pareamento anterior): tenta o endereço salvo direto,
+        // sem esperar a busca por broadcast.
+        val savedHost = host
+        if (savedHost != null && port != 0) {
+            askCode(PhoneLink.Found(savedHost, port, pcName), then)
+            return
+        }
         show("Procurando o plugin na rede Wi-Fi...")
         io.execute {
             val found = PhoneLink.discover()

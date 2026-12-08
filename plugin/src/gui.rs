@@ -173,6 +173,18 @@ impl EditorState {
             }
         }
 
+        // Fundo da waveform primeiro: assim puxadores e corpo da seleção
+        // (registrados depois) ficam por cima e recebem o mouse.
+        let bg_resp = ui.interact(rect, ui.id().with("waveform_bg"), Sense::click_and_drag());
+        if bg_resp.drag_started() {
+            if let Some(pos) = bg_resp.interact_pointer_pos() {
+                let f = x_to_frame(pos.x);
+                self.selection = Some(TrimRange::new_clamped(f, f, total));
+                self.dragging_handle = Some(DragHandle::End);
+                events.selection_changed = true;
+            }
+        }
+
         // --- Selection overlay + handles + the "drag this out" body ---
         if let Some(sel) = self.selection {
             let x0 = frame_to_x(sel.start).max(rect.left());
@@ -186,12 +198,16 @@ impl EditorState {
             painter.rect_filled(start_rect, 2.0, Color32::WHITE);
             painter.rect_filled(end_rect, 2.0, Color32::WHITE);
 
-            let start_resp = ui.interact(start_rect, ui.id().with("trim_start"), Sense::drag());
-            let end_resp = ui.interact(end_rect, ui.id().with("trim_end"), Sense::drag());
+            // Área de clique bem maior que o desenho, para pegar fácil.
+            let hit = Vec2::new(16.0, rect.height());
+            let start_hit = Rect::from_center_size(start_rect.center(), hit);
+            let end_hit = Rect::from_center_size(end_rect.center(), hit);
+            let start_resp = ui.interact(start_hit, ui.id().with("trim_start"), Sense::drag());
+            let end_resp = ui.interact(end_hit, ui.id().with("trim_end"), Sense::drag());
             // The body is everything inside the selection, minus the two
             // handle strips: dragging it means "pick up this cut and throw
             // it at the timeline", not "resize the selection".
-            let body_rect = sel_rect.shrink2(Vec2::new(handle_w, 0.0));
+            let body_rect = sel_rect.shrink2(Vec2::new(hit.x / 2.0, 0.0));
             let body_resp = ui.interact(body_rect, ui.id().with("trim_body"), Sense::drag());
 
             if start_resp.dragged() {
@@ -227,24 +243,6 @@ impl EditorState {
             // and the OS takes over.
             if body_resp.drag_started() {
                 events.export_drag_started = true;
-            }
-        }
-
-        // Click-drag on empty waveform area (not on an existing selection)
-        // starts a brand new selection.
-        let bg_resp = ui.interact(rect, ui.id().with("waveform_bg"), Sense::click_and_drag());
-        if bg_resp.drag_started() {
-            if let Some(pos) = bg_resp.interact_pointer_pos() {
-                let already_inside = self
-                    .selection
-                    .map(|s| pos.x >= frame_to_x(s.start) && pos.x <= frame_to_x(s.end))
-                    .unwrap_or(false);
-                if !already_inside {
-                    let f = x_to_frame(pos.x);
-                    self.selection = Some(TrimRange::new_clamped(f, f, total));
-                    self.dragging_handle = Some(DragHandle::End);
-                    events.selection_changed = true;
-                }
             }
         }
 
