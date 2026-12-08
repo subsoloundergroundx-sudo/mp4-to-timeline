@@ -139,13 +139,41 @@ impl IDataObject_Impl for FileDataObject_Impl {
     }
 }
 
+/// Registro de diagnóstico em arquivo: cada etapa do arrasto e qualquer pânico.
+/// Fica em %LOCALAPPDATA%\MP4ToTimeline\diag.log.
+fn diag(msg: &str) {
+    use std::io::Write;
+    if let Some(base) = std::env::var_os("LOCALAPPDATA") {
+        let dir = Path::new(&base).join("MP4ToTimeline");
+        let _ = std::fs::create_dir_all(&dir);
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(dir.join("diag.log"))
+        {
+            let _ = writeln!(f, "{msg}");
+        }
+    }
+}
+
+static PANIC_HOOK: std::sync::Once = std::sync::Once::new();
+
 /// Inicia o arrasto numa thread própria. O DoDragDrop tem um loop de mensagens
 /// próprio: rodado dentro do desenho da interface, ele re-entra no lock do
 /// estado e derruba o FL Studio. Numa thread separada isso não acontece.
 pub fn begin_drag(wav_path: &Path) -> Result<()> {
+    PANIC_HOOK.call_once(|| {
+        let prev = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            diag(&format!("PANICO: {info}"));
+            prev(info);
+        }));
+    });
+    diag(&format!("begin_drag: {}", wav_path.display()));
     let path = wav_path.to_path_buf();
     std::thread::spawn(move || {
         if let Err(e) = run_drag(&path) {
+            diag(&format!("run_drag erro: {e:#}"));
             log::error!("arrasto para a timeline falhou: {e:#}");
         }
     });
@@ -166,11 +194,16 @@ fn run_drag(wav_path: &Path) -> Result<()> {
     let mut effect = DROPEFFECT_NONE;
     unsafe {
         // OLE precisa de um apartamento STA nesta thread.
+        diag("OleInitialize...");
         OleInitialize(None).context("OleInitialize failed")?;
+        diag("DoDragDrop...");
         let result = DoDragDrop(&data_object, &drop_source, DROPEFFECT_COPY, &mut effect);
+        diag(&format!("DoDragDrop retornou {:?} effect={:?}", result, effect));
         OleUninitialize();
         result.ok().context("DoDragDrop failed")?;
     }
+    diag("arrasto concluido");
     Ok(())
 }
+
 

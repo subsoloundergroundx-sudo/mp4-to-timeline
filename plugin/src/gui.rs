@@ -230,7 +230,11 @@ impl EditorState {
             egui::FontId::proportional(18.0),
             Color32::WHITE,
         );
-        let grip_resp = ui.interact(grip, ui.id().with("export_grip"), Sense::click());
+        let grip_resp = ui.interact(grip, ui.id().with("export_grip"), Sense::click_and_drag());
+        if grip_resp.drag_started() {
+            // Arrasto direto do ícone para a timeline (com registro em diag.log).
+            events.export_drag_started = true;
+        }
         if grip_resp.clicked() {
             if let Some(path) = self.last_export_path.clone() {
                 reveal_in_explorer(&path);
