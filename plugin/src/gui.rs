@@ -308,7 +308,7 @@ impl EditorState {
 
 /// Abre o Explorer com o WAV selecionado. Você arrasta de lá para a timeline:
 /// arrasto vindo do Explorer é o caminho que o FL aceita sem derrubar o host.
-fn reveal_in_explorer(path: &std::path::Path) {
+pub fn reveal_in_explorer(path: &std::path::Path) {
     let _ = std::process::Command::new("explorer")
         .arg(format!("/select,{}", path.display()))
         .spawn();

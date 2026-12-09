@@ -31,13 +31,18 @@ impl IDropSource_Impl for FileDropSource_Impl {
     fn QueryContinueDrag(&self, escape_pressed: windows::Win32::Foundation::BOOL, key_state: MODIFIERKEYS_FLAGS) -> windows::core::HRESULT {
         use windows::Win32::Foundation::S_OK;
         use windows::Win32::Foundation::DRAGDROP_S_CANCEL;
-        use windows::Win32::System::SystemServices::MK_LBUTTON;
+        use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
 
         if escape_pressed.as_bool() {
             return DRAGDROP_S_CANCEL;
         }
-        if (key_state.0 & MK_LBUTTON.0) == 0 {
-            // Button released: accept the drop where the cursor is.
+        // Estado REAL do botão, direto do hardware. O key_state das mensagens
+        // falha quando o host tem a captura do mouse: o botão solto nunca chega
+        // a esta janela e o arrasto fica preso para sempre (sem crash, sem drop).
+        let down = unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) } as u16 & 0x8000 != 0;
+        let _ = key_state;
+        if !down {
+            diag("QueryContinueDrag: botao solto -> DROP");
             return windows::Win32::Foundation::DRAGDROP_S_DROP;
         }
         S_OK.into()

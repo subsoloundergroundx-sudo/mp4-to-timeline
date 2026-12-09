@@ -172,6 +172,12 @@ fn draw_ui(ui: &mut egui::Ui, shared: &Arc<Mutex<EditorState>>, plugin_dir: &std
             });
         }
         ui.label("Arraste o trecho selecionado para a timeline do FL Studio.");
+        // Plano B sem arrasto: abre o Explorer com o WAV selecionado.
+        if ui.button("Mostrar WAV (enviar p/ timeline)").clicked() {
+            if let Some(path) = state.last_export_path.clone() {
+                gui::reveal_in_explorer(&path);
+            }
+        }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.weak(format!("build {} - {}", updater::build_id(), updater::status()));
         });
