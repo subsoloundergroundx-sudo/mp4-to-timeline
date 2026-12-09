@@ -223,13 +223,7 @@ impl EditorState {
             Vec2::new(34.0, 24.0),
         );
         painter.rect_filled(grip, 6.0, Color32::from_rgba_unmultiplied(90, 200, 230, 110));
-        painter.text(
-            grip.center(),
-            egui::Align2::CENTER_CENTER,
-            "≡",
-            egui::FontId::proportional(18.0),
-            Color32::WHITE,
-        );
+        draw_drag_icon(&painter, grip);
         // Ícone de arrastar: a parte de baixo do desenho (abaixo).
 
 
@@ -312,6 +306,52 @@ pub fn reveal_in_explorer(path: &std::path::Path) {
     let _ = std::process::Command::new("explorer")
         .arg(format!("/select,{}", path.display()))
         .spawn();
+}
+
+/// Desenha o ícone de arrastar: arquivo de vídeo → seta → mini timeline.
+/// Formas simples (sem imagens), no estilo do Windows 7.
+fn draw_drag_icon(painter: &egui::Painter, r: Rect) {
+    use egui::{Shape, Stroke, StrokeKind};
+    let white = Color32::WHITE;
+    let line = Stroke::new(1.2, white);
+    let cx = r.center().x;
+    let cy = r.center().y;
+
+    // Arquivo de vídeo (esquerda) com triângulo de play.
+    let file = Rect::from_center_size(Pos2::new(cx - 9.0, cy), Vec2::new(10.0, 13.0));
+    painter.rect_stroke(file, 1.5, line, StrokeKind::Inside);
+    let p = file.center();
+    painter.add(Shape::convex_polygon(
+        vec![
+            Pos2::new(p.x - 1.5, p.y - 3.0),
+            Pos2::new(p.x - 1.5, p.y + 3.0),
+            Pos2::new(p.x + 3.0, p.y),
+        ],
+        white,
+        Stroke::NONE,
+    ));
+
+    // Seta (meio).
+    painter.line_segment([Pos2::new(cx - 3.0, cy), Pos2::new(cx + 3.0, cy)], line);
+    painter.add(Shape::convex_polygon(
+        vec![
+            Pos2::new(cx + 3.0, cy - 3.0),
+            Pos2::new(cx + 6.0, cy),
+            Pos2::new(cx + 3.0, cy + 3.0),
+        ],
+        white,
+        Stroke::NONE,
+    ));
+
+    // Mini timeline (direita) com três faixas.
+    let tl = Rect::from_center_size(Pos2::new(cx + 11.0, cy), Vec2::new(10.0, 13.0));
+    painter.rect_stroke(tl, 1.0, line, StrokeKind::Inside);
+    for (i, frac) in [0.8f32, 0.5, 0.65].iter().enumerate() {
+        let y = tl.top() + 3.5 + i as f32 * 3.5;
+        let x1 = tl.left() + 1.5;
+        let x2 = x1 + (tl.width() - 3.0) * frac;
+        painter.line_segment([Pos2::new(x1, y), Pos2::new(x2, y)], Stroke::new(1.5, white));
+    }
 }
 
 impl Default for EditorState {
