@@ -17,6 +17,10 @@ use windows::Win32::System::Com::{
     FORMATETC, TYMED_HGLOBAL,
 };
 use windows::Win32::System::Com::{STGMEDIUM, STGMEDIUM_0};
+use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetForegroundWindow, GetWindowThreadProcessId, PeekMessageW, MSG, PM_NOREMOVE,
+};
 use windows::Win32::System::Ole::{
     DoDragDrop, IDropSource, IDropSource_Impl, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_NONE,
     OleInitialize, OleUninitialize,
@@ -259,6 +263,21 @@ fn run_drag(wav_path: &Path) -> Result<()> {
 
     let mut effect = DROPEFFECT_NONE;
     unsafe {
+        // 1) Cria a fila de mensagens desta thread: o DoDragDrop não começa sem ela.
+        let mut msg = MSG::default();
+        let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
+
+        // 2) Anexa a entrada desta thread à da janela que tem o mouse (a DAW).
+        //    Sem isso o OLE não vê o botão segurado e o arrasto fica preso antes
+        //    de começar (é o que o registro mostra: DoDragDrop nunca retorna).
+        let owner = GetForegroundWindow();
+        let owner_thread = GetWindowThreadProcessId(owner, None);
+        let me = GetCurrentThreadId();
+        let attached = owner_thread != 0
+            && owner_thread != me
+            && AttachThreadInput(me, owner_thread, true).as_bool();
+        diag(&format!("attach={attached} owner_thread={owner_thread} me={me}"));
+
         // OLE precisa de um apartamento STA nesta thread.
         diag("OleInitialize...");
         OleInitialize(None).context("OleInitialize failed")?;
@@ -266,6 +285,9 @@ fn run_drag(wav_path: &Path) -> Result<()> {
         let result = DoDragDrop(&data_object, &drop_source, DROPEFFECT_COPY, &mut effect);
         diag(&format!("DoDragDrop retornou {:?} effect={:?}", result, effect));
         OleUninitialize();
+        if attached {
+            let _ = AttachThreadInput(me, owner_thread, false);
+        }
         result.ok().context("DoDragDrop failed")?;
     }
     diag("arrasto concluido");
