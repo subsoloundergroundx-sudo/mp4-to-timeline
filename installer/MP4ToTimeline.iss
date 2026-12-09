@@ -34,3 +34,5 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Source: "..\dist\MP4ToTimeline\MP4ToTimeline.clap"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\dist\MP4ToTimeline\ffmpeg.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\dist\MP4ToTimeline\README.md"; DestDir: "{app}"; Flags: ignoreversion
+; Plugin VST3 (o FL Studio e outras DAWs que não leem CLAP)
+Source: "..\dist\MP4ToTimeline\MP4ToTimeline.vst3\*"; DestDir: "{commoncf64}\VST3\MP4ToTimeline.vst3"; Flags: ignoreversion recursesubdirs createallsubdirs

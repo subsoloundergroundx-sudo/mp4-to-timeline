@@ -282,4 +282,11 @@ fn load_video_in_background(shared: Arc<Mutex<EditorState>>, plugin_dir: PathBuf
 }
 
 
+impl Vst3Plugin for Mp4ToTimeline {
+    // 16 bytes exatos e únicos deste plugin (não mudar depois de publicado).
+    const VST3_CLASS_ID: [u8; 16] = *b"MP4ToTimeline001";
+    const VST3_SUBCATEGORIES: &'static [Vst3SubCategory] = &[Vst3SubCategory::Instrument];
+}
+
 nice_export_clap!(Mp4ToTimeline);
+nice_export_vst3!(Mp4ToTimeline);
