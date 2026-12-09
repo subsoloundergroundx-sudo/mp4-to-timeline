@@ -221,11 +221,22 @@ fn draw_ui(ui: &mut egui::Ui, shared: &Arc<Mutex<EditorState>>, plugin_dir: &std
     }
 }
 
-fn export_current_selection(state: &mut EditorState, plugin_dir: &std::path::Path) {
+fn export_current_selection(state: &mut EditorState, _plugin_dir: &std::path::Path) {
     if let Some(selection) = state.selection {
         if !selection.is_empty() {
             let cut = trim::apply_trim(&state.samples, state.channels, selection);
-            let export_path = std::env::temp_dir().join("mp4_to_timeline_last_cut.wav");
+            // Pasta fixa em Documentos (não some como o Temp) e nome do vídeo.
+            let dir = std::env::var_os("USERPROFILE")
+                .map(|h| std::path::PathBuf::from(h).join("Documents").join("MP4 to Timeline"))
+                .unwrap_or_else(std::env::temp_dir);
+            let _ = std::fs::create_dir_all(&dir);
+            let stem = state
+                .video_path
+                .as_ref()
+                .and_then(|p| p.file_stem())
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "audio".into());
+            let export_path = dir.join(format!("{stem} - corte.wav"));
             if audio_extract::write_trimmed_wav(&export_path, &cut, state.channels, state.sample_rate).is_ok() {
                 state.last_export_path = Some(export_path);
             }
