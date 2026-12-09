@@ -225,9 +225,16 @@ fn export_current_selection(state: &mut EditorState, _plugin_dir: &std::path::Pa
     if let Some(selection) = state.selection {
         if !selection.is_empty() {
             let cut = trim::apply_trim(&state.samples, state.channels, selection);
-            // Pasta fixa em Documentos (não some como o Temp) e nome do vídeo.
+            // Pasta "My projects" do FL Studio: o WAV aparece no navegador do FL.
             let dir = std::env::var_os("USERPROFILE")
-                .map(|h| std::path::PathBuf::from(h).join("Documents").join("MP4 to Timeline"))
+                .map(|h| {
+                    std::path::PathBuf::from(h)
+                        .join("Documents")
+                        .join("Image-Line")
+                        .join("FL Studio")
+                        .join("Projects")
+                        .join("MP4 to Timeline")
+                })
                 .unwrap_or_else(std::env::temp_dir);
             let _ = std::fs::create_dir_all(&dir);
             let stem = state
