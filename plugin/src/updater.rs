@@ -1,8 +1,10 @@
 //! Auto-update: on startup the plugin checks the "latest" GitHub release of
 //! this repo. If the release has a newer build number than the one baked
-//! into this DLL, it downloads the new .clap next to the current one and
-//! swaps the files (Windows allows renaming a loaded DLL, just not
-//! overwriting it). The new version loads the next time the DAW restarts.
+//! into this DLL, it downloads the new DLL once and swaps it into the copies
+//! the user chose: CLAP, VST3 or both (see `formato.txt`). Windows allows
+//! renaming a loaded DLL, just not overwriting it, so each target is renamed
+//! to `.old` and the new file is copied into its place. Takes effect the next
+//! time the DAW restarts.
 
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -11,6 +13,10 @@ use std::sync::Mutex;
 
 const REPO: &str = "subsoloundergroundx-sudo/mp4-to-timeline";
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+const CLAP_PATH: &str = r"C:\Program Files\Common Files\CLAP\MP4ToTimeline.clap";
+const VST3_PATH: &str =
+    r"C:\Program Files\Common Files\VST3\MP4ToTimeline.vst3\Contents\x86_64-win\MP4ToTimeline.vst3";
 
 static STATUS: Mutex<String> = Mutex::new(String::new());
 
@@ -28,7 +34,53 @@ fn set_status(msg: impl Into<String>) {
     }
 }
 
-/// Path of this very DLL (the .clap file), not of the host process.
+// ---------- Escolha de formato (clap / vst3 / ambos) ----------
+
+fn config_path() -> Option<PathBuf> {
+    let base = std::env::var_os("LOCALAPPDATA")?;
+    Some(PathBuf::from(base).join("MP4ToTimeline").join("formato.txt"))
+}
+
+/// "clap", "vst3" ou "ambos" (padrão).
+pub fn format_mode() -> String {
+    config_path()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| s == "clap" || s == "vst3" || s == "ambos")
+        .unwrap_or_else(|| "ambos".to_string())
+}
+
+/// Avança para o próximo formato (clap → vst3 → ambos → clap) e salva.
+pub fn cycle_format() -> String {
+    let next = match format_mode().as_str() {
+        "clap" => "vst3",
+        "vst3" => "ambos",
+        _ => "clap",
+    };
+    if let Some(p) = config_path() {
+        if let Some(dir) = p.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = std::fs::write(&p, next);
+    }
+    next.to_string()
+}
+
+/// Cópias que o atualizador deve trocar, conforme a escolha. Só as que existem.
+fn targets() -> Vec<PathBuf> {
+    let clap = PathBuf::from(CLAP_PATH);
+    let vst3 = PathBuf::from(VST3_PATH);
+    let wanted = match format_mode().as_str() {
+        "clap" => vec![clap],
+        "vst3" => vec![vst3],
+        _ => vec![clap, vst3],
+    };
+    wanted.into_iter().filter(|p| p.exists()).collect()
+}
+
+// ---------- Atualização ----------
+
+/// Path of this very DLL, not of the host process.
 pub fn dll_path() -> Option<PathBuf> {
     use windows::core::PCWSTR;
     use windows::Win32::Foundation::HMODULE;
@@ -64,7 +116,7 @@ fn release_url(file: &str) -> String {
     format!("https://github.com/{REPO}/releases/download/latest/{file}")
 }
 
-fn check(dll: &Path) -> Result<(), String> {
+fn check(_dll: &Path) -> Result<(), String> {
     let out = curl()
         .arg(release_url("version.txt"))
         .output()
@@ -82,8 +134,15 @@ fn check(dll: &Path) -> Result<(), String> {
         return Ok(());
     }
 
+    let targets = targets();
+    if targets.is_empty() {
+        set_status("nada instalado para atualizar (formato escolhido)");
+        return Ok(());
+    }
+
     set_status(format!("baixando versao {remote}..."));
-    let new_path = dll.with_extension("clap.new");
+    // Baixa uma vez só; o mesmo arquivo serve para CLAP e VST3.
+    let new_path = std::env::temp_dir().join("mp4tt_new_build.dll");
     let ok = curl()
         .arg("-o")
         .arg(&new_path)
@@ -97,14 +156,32 @@ fn check(dll: &Path) -> Result<(), String> {
         return Err("download falhou".into());
     }
 
-    let old_path = dll.with_extension("clap.old");
-    let _ = std::fs::remove_file(&old_path);
-    std::fs::rename(dll, &old_path).map_err(|e| format!("trocar arquivo: {e}"))?;
-    if let Err(e) = std::fs::rename(&new_path, dll) {
-        let _ = std::fs::rename(&old_path, dll); // roll back
-        return Err(format!("trocar arquivo: {e}"));
+    let mut done = Vec::new();
+    for t in &targets {
+        let old = t.with_extension(format!(
+            "{}.old",
+            t.extension().and_then(|e| e.to_str()).unwrap_or("dll")
+        ));
+        let _ = std::fs::remove_file(&old);
+        if std::fs::rename(t, &old).is_err() {
+            continue; // em uso e não dá para renomear: pula esta cópia
+        }
+        if std::fs::copy(&new_path, t).is_err() {
+            let _ = std::fs::rename(&old, t); // desfaz
+            continue;
+        }
+        done.push(if t.to_string_lossy().contains("VST3") { "VST3" } else { "CLAP" });
     }
-    set_status(format!("versao {remote} instalada - reinicie o FL Studio"));
+    let _ = std::fs::remove_file(&new_path);
+
+    if done.is_empty() {
+        set_status("atualizacao: nao foi possivel trocar os arquivos (rode como administrador ou reinstale)");
+    } else {
+        set_status(format!(
+            "versao {remote} instalada ({}) - reinicie o FL Studio",
+            done.join(" + ")
+        ));
+    }
     Ok(())
 }
 
@@ -113,7 +190,6 @@ pub fn spawn_check() {
     let Some(dll) = dll_path() else { return };
     set_status("verificando atualizacao...");
     std::thread::spawn(move || {
-        let _ = std::fs::remove_file(dll.with_extension("clap.old"));
         if let Err(e) = check(&dll) {
             set_status(format!("atualizacao: {e}"));
         }

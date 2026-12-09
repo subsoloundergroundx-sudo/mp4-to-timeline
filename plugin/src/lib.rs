@@ -178,6 +178,10 @@ fn draw_ui(ui: &mut egui::Ui, shared: &Arc<Mutex<EditorState>>, plugin_dir: &std
                 gui::reveal_in_explorer(&path);
             }
         }
+        // Escolha do formato que o atualizador troca: clap, vst3 ou ambos.
+        if ui.button(format!("Atualizar: {}", updater::format_mode())).clicked() {
+            updater::cycle_format();
+        }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.weak(format!("build {} - {}", updater::build_id(), updater::status()));
         });
