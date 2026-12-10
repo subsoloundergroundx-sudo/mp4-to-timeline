@@ -44,6 +44,8 @@ pub struct PersistState {
     pub settings: Settings,
     /// Tecla do teclado de cada pad (nome do egui, "" = nenhuma). Vazio = padrão.
     pub pad_keys: Vec<String>,
+    /// Escala da interface (0 = padrÃ£o 1.0).
+    pub ui_scale: f32,
 }
 
 struct AtomicF32(AtomicU32);
@@ -225,6 +227,15 @@ impl Shared {
             slices,
         })));
         self.lock_persist().markers = final_markers;
+    }
+
+    // ---------- escala da interface ----------
+    pub fn ui_scale(&self) -> f32 {
+        let s = self.lock_persist().ui_scale;
+        if s > 0.0 { s.clamp(0.6, 2.5) } else { 1.0 }
+    }
+    pub fn set_ui_scale(&self, s: f32) {
+        self.lock_persist().ui_scale = s.clamp(0.6, 2.5);
     }
 
     // ---------- teclas dos pads ----------

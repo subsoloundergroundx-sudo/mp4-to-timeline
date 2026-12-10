@@ -131,31 +131,47 @@ impl EditorState {
     // ======================= desenho principal =======================
 
     pub fn ui(&mut self, ui: &mut Ui, plugin_dir: &Path) {
+        // Escala da interface (DPI): vale para a janela toda e fica salva no projeto.
+        let scale = self.shared.ui_scale();
+        if (ui.ctx().zoom_factor() - scale).abs() > 1e-3 {
+            ui.ctx().set_zoom_factor(scale);
+        }
         self.sync_bank();
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
             self.draw_top_bar(ui, plugin_dir);
-            ui.add_space(2.0);
-            self.draw_bpm_row(ui);
-            self.draw_slice_row(ui);
+            ui.add_space(4.0);
+            ui.group(|ui| {
+                ui.set_width(ui.available_width());
+                self.draw_bpm_row(ui);
+                ui.separator();
+                self.draw_slice_row(ui);
+            });
             ui.add_space(4.0);
 
             ui.horizontal_top(|ui| {
-                let wave_w = (ui.available_width() - 290.0).max(320.0);
+                let wave_w = (ui.available_width() - 300.0).max(380.0);
                 ui.vertical(|ui| {
-                    let (rect, _) = ui.allocate_exact_size(Vec2::new(wave_w, 230.0), Sense::hover());
-                    self.draw_waveform(ui, rect);
-                    ui.weak("Duplo clique: novo marcador | botÃ£o direito no marcador: apagar | roda: zoom | Shift+roda: mover");
-                    ui.add_space(6.0);
-                    self.draw_settings(ui);
+                    ui.group(|ui| {
+                        ui.set_width(wave_w);
+                        let (rect, _) = ui.allocate_exact_size(Vec2::new(wave_w - 16.0, 210.0), Sense::hover());
+                        self.draw_waveform(ui, rect);
+                        ui.weak("Duplo clique: novo marcador | botÃ£o direito no marcador: apagar | roda: zoom | Shift+roda: mover");
+                    });
+                    ui.add_space(4.0);
+                    ui.group(|ui| {
+                        ui.set_width(wave_w);
+                        self.draw_settings(ui);
+                    });
                 });
-                ui.add_space(10.0);
-                ui.vertical(|ui| self.draw_pads(ui));
+                ui.add_space(6.0);
+                ui.group(|ui| {
+                    ui.vertical(|ui| self.draw_pads(ui));
+                });
             });
         });
         // Status, BPM do host e carregamento chegam de outras threads.
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
     }
-
     fn draw_top_bar(&mut self, ui: &mut Ui, plugin_dir: &Path) {
         ui.horizontal(|ui| {
             if ui.button("Abrir MP4...").clicked() {
@@ -176,15 +192,29 @@ impl EditorState {
                     reveal_in_explorer(Path::new(&wav));
                 }
             }
-            ui.label(self.shared.status());
+            let status = self.shared.status();
+            if status.starts_with("Erro") || status.starts_with("NÃ£o") {
+                ui.colored_label(Color32::from_rgb(255, 120, 100), status);
+            } else {
+                ui.label(status);
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                // Escala: arraste para ajustar o tamanho da interface (DPI).
+                let mut scale = self.shared.ui_scale();
+                if ui
+                    .add(egui::DragValue::new(&mut scale).range(0.6..=2.5).speed(0.01).fixed_decimals(2).prefix("Escala x"))
+                    .on_hover_text("Tamanho da interface (DPI). Arraste ou dÃª duplo clique e digite.")
+                    .changed()
+                {
+                    self.shared.set_ui_scale(scale);
+                }
                 ui.weak(format!("build {} - {}", updater::build_id(), updater::status()));
             });
         });
     }
 
     fn draw_bpm_row(&mut self, ui: &mut Ui) {
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label("BPM da amostra:");
             let mut bpm = self.shared.sample_bpm().unwrap_or(0.0) as f32;
             let resp = ui.add(egui::DragValue::new(&mut bpm).range(0.0..=300.0).speed(0.1).fixed_decimals(2));
@@ -221,7 +251,7 @@ impl EditorState {
     }
 
     fn draw_slice_row(&mut self, ui: &mut Ui) {
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label("Fatiar por:");
             let label = match self.mode {
                 SliceMode::Transients => "Transientes",

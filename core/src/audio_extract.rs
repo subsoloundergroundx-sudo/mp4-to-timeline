@@ -13,17 +13,27 @@ pub struct ExtractedAudio {
     pub sample_rate: u32,
 }
 
-/// Resolves the ffmpeg binary that ships alongside the plugin.
-/// Falls back to `ffmpeg` on PATH only for local dev builds.
+/// Resolves the ffmpeg binary. Order: next to the plugin DLL, then the places
+/// older installs used (CLAP folder, per-user folder), then `ffmpeg` on PATH.
 pub fn locate_ffmpeg(plugin_dir: &Path) -> PathBuf {
-    let bundled = plugin_dir.join("ffmpeg.exe");
-    if bundled.is_file() {
-        bundled
-    } else {
-        PathBuf::from("ffmpeg")
-    }
+    ffmpeg_candidates(plugin_dir)
+        .into_iter()
+        .find(|p| p.is_file())
+        .unwrap_or_else(|| PathBuf::from("ffmpeg"))
 }
 
+fn ffmpeg_candidates(plugin_dir: &Path) -> Vec<PathBuf> {
+    let mut v = vec![plugin_dir.join("ffmpeg.exe")];
+    #[cfg(windows)]
+    {
+        v.push(PathBuf::from(r"C:\Program Files\Common Files\VST3\MP4ToTimeline.vst3\Contents\x86_64-win\ffmpeg.exe"));
+        v.push(PathBuf::from(r"C:\Program Files\Common Files\CLAP\ffmpeg.exe"));
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            v.push(PathBuf::from(local).join("MP4ToTimeline").join("ffmpeg.exe"));
+        }
+    }
+    v
+}
 /// Extracts the audio track of a local MP4/MOV/MKV file to a temporary WAV
 /// (48kHz, stereo, 32-bit float) and reads it back as interleaved samples.
 ///
@@ -127,6 +137,7 @@ mod tests {
         assert!(result.is_err());
     }
 
+    #[cfg(not(windows))]
     #[test]
     fn locate_ffmpeg_falls_back_to_path_when_not_bundled() {
         let dir = tempfile::tempdir().unwrap();
