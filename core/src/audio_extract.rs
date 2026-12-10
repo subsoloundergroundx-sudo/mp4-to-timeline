@@ -71,7 +71,12 @@ pub fn extract_audio(ffmpeg_path: &Path, input_path: &Path) -> Result<ExtractedA
     }
 
 
-    let mut reader = hound::WavReader::open(&tmp_path).context("failed to read extracted WAV")?;
+    read_wav(&tmp_path)
+}
+
+/// Lê um WAV (float ou inteiro) como amostras intercaladas em f32.
+pub fn read_wav(path: &Path) -> Result<ExtractedAudio> {
+    let mut reader = hound::WavReader::open(path).context("failed to read WAV")?;
     let spec = reader.spec();
     let samples: Vec<f32> = match spec.sample_format {
         hound::SampleFormat::Float => reader

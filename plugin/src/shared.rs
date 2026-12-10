@@ -1,0 +1,362 @@
+//! Estado compartilhado entre a interface (thread da GUI), o carregador
+//! (thread de fundo) e o áudio (thread de tempo real do host).
+//!
+//! Regra de ouro: a thread de áudio NUNCA espera. Ela só lê átomos e usa
+//! `try_lock`; se a GUI estiver mexendo, tenta de novo no próximo bloco.
+
+use mp4_to_timeline_core::sampler::{SampleBank, VoiceParams, BASE_NOTE};
+use mp4_to_timeline_core::slicer;
+use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+/// Quantidade de pads que a GUI pode disparar (= máximo de slices).
+pub const PAD_COUNT: usize = slicer::MAX_SLICES;
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub gain_db: f32,
+    /// Transposição em semitons (muda velocidade e tom juntos).
+    pub pitch_st: f32,
+    pub release_ms: f32,
+    /// `false`: toca o slice inteiro. `true`: a duração da nota manda.
+    pub gate: bool,
+    /// Smart BPM: ajusta a velocidade ao andamento do projeto do FL.
+    pub sync: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self { gain_db: 0.0, pitch_st: 0.0, release_ms: 12.0, gate: false, sync: false }
+    }
+}
+
+/// O que o FL Studio guarda dentro do projeto (.flp).
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PersistState {
+    /// WAV extraído (cópia fixa em %LOCALAPPDATA%), recarregado ao abrir o projeto.
+    pub sample_wav: Option<String>,
+    pub source_name: Option<String>,
+    pub markers: Vec<usize>,
+    pub sample_bpm: Option<f64>,
+    pub settings: Settings,
+    /// Tecla do teclado de cada pad (nome do egui, "" = nenhuma). Vazio = padrão.
+    pub pad_keys: Vec<String>,
+}
+
+struct AtomicF32(AtomicU32);
+impl AtomicF32 {
+    fn new(v: f32) -> Self {
+        Self(AtomicU32::new(v.to_bits()))
+    }
+    fn get(&self) -> f32 {
+        f32::from_bits(self.0.load(Ordering::Relaxed))
+    }
+    fn set(&self, v: f32) {
+        self.0.store(v.to_bits(), Ordering::Relaxed)
+    }
+}
+
+struct AtomicF64(AtomicU64);
+impl AtomicF64 {
+    fn new(v: f64) -> Self {
+        Self(AtomicU64::new(v.to_bits()))
+    }
+    fn get(&self) -> f64 {
+        f64::from_bits(self.0.load(Ordering::Relaxed))
+    }
+    fn set(&self, v: f64) {
+        self.0.store(v.to_bits(), Ordering::Relaxed)
+    }
+}
+
+pub struct Shared {
+    /// Mesmo `Arc` que o parâmetro persistente do plugin.
+    pub persist: Arc<Mutex<PersistState>>,
+    bank: Mutex<Option<Arc<SampleBank>>>,
+    bank_version: AtomicU64,
+    status: Mutex<String>,
+
+    gain_db: AtomicF32,
+    pitch_st: AtomicF32,
+    release_ms: AtomicF32,
+    gate: AtomicBool,
+    sync: AtomicBool,
+    sample_bpm: AtomicF64, // 0 = desconhecido
+    host_bpm: AtomicF64,   // 0 = o host não informou
+
+    pad_down: Vec<AtomicBool>,
+    pad_up: Vec<AtomicBool>,
+}
+
+impl Shared {
+    pub fn new(persist: Arc<Mutex<PersistState>>) -> Arc<Self> {
+        let flags = || (0..PAD_COUNT).map(|_| AtomicBool::new(false)).collect::<Vec<_>>();
+        let s = Arc::new(Self {
+            persist,
+            bank: Mutex::new(None),
+            bank_version: AtomicU64::new(0),
+            status: Mutex::new("Abra um MP4 para começar.".into()),
+            gain_db: AtomicF32::new(0.0),
+            pitch_st: AtomicF32::new(0.0),
+            release_ms: AtomicF32::new(12.0),
+            gate: AtomicBool::new(false),
+            sync: AtomicBool::new(false),
+            sample_bpm: AtomicF64::new(0.0),
+            host_bpm: AtomicF64::new(0.0),
+            pad_down: flags(),
+            pad_up: flags(),
+        });
+        s.load_from_persist();
+        s
+    }
+
+    fn lock_persist(&self) -> std::sync::MutexGuard<'_, PersistState> {
+        self.persist.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Copia o que o host restaurou do projeto para os átomos do áudio.
+    pub fn load_from_persist(&self) {
+        let p = self.lock_persist().clone();
+        self.store_settings(&p.settings);
+        self.sample_bpm.set(p.sample_bpm.unwrap_or(0.0));
+    }
+
+    fn store_settings(&self, s: &Settings) {
+        self.gain_db.set(s.gain_db);
+        self.pitch_st.set(s.pitch_st);
+        self.release_ms.set(s.release_ms);
+        self.gate.store(s.gate, Ordering::Relaxed);
+        self.sync.store(s.sync, Ordering::Relaxed);
+    }
+
+    // ---------- status ----------
+    pub fn set_status(&self, msg: impl Into<String>) {
+        *self.status.lock().unwrap_or_else(|p| p.into_inner()) = msg.into();
+    }
+    pub fn status(&self) -> String {
+        self.status.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    // ---------- configurações ----------
+    pub fn settings(&self) -> Settings {
+        Settings {
+            gain_db: self.gain_db.get(),
+            pitch_st: self.pitch_st.get(),
+            release_ms: self.release_ms.get(),
+            gate: self.gate.load(Ordering::Relaxed),
+            sync: self.sync.load(Ordering::Relaxed),
+        }
+    }
+    pub fn apply_settings(&self, s: &Settings) {
+        self.store_settings(s);
+        self.lock_persist().settings = *s;
+    }
+
+    // ---------- BPM ----------
+    pub fn sample_bpm(&self) -> Option<f64> {
+        let v = self.sample_bpm.get();
+        (v > 0.0).then_some(v)
+    }
+    pub fn set_sample_bpm(&self, bpm: Option<f64>) {
+        self.sample_bpm.set(bpm.unwrap_or(0.0));
+        self.lock_persist().sample_bpm = bpm;
+    }
+    pub fn host_bpm(&self) -> Option<f64> {
+        let v = self.host_bpm.get();
+        (v > 0.0).then_some(v)
+    }
+    /// Chamado pela thread de áudio com o andamento do projeto.
+    pub fn set_host_bpm(&self, bpm: f64) {
+        if bpm.is_finite() && bpm > 0.0 {
+            self.host_bpm.set(bpm);
+        }
+    }
+    /// Razão de velocidade do Smart BPM (1.0 = desligado ou sem dados).
+    pub fn sync_ratio(&self) -> f64 {
+        if self.sync.load(Ordering::Relaxed) {
+            match (self.host_bpm(), self.sample_bpm()) {
+                (Some(h), Some(s)) => (h / s).clamp(0.25, 4.0),
+                _ => 1.0,
+            }
+        } else {
+            1.0
+        }
+    }
+
+    /// Parâmetros de voz para a thread de áudio (só lê átomos).
+    pub fn voice_params(&self, host_sr: f32) -> VoiceParams {
+        VoiceParams {
+            gain: 10f32.powf(self.gain_db.get() / 20.0),
+            rate_ratio: self.sync_ratio() * 2f64.powf(self.pitch_st.get() as f64 / 12.0),
+            gate: self.gate.load(Ordering::Relaxed),
+            release_frames: self.release_ms.get().max(1.0) * 0.001 * host_sr,
+        }
+    }
+
+    // ---------- banco de samples ----------
+    pub fn bank_version(&self) -> u64 {
+        self.bank_version.load(Ordering::Acquire)
+    }
+    pub fn bank(&self) -> Option<Arc<SampleBank>> {
+        self.bank.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+    /// Para a thread de áudio: nunca bloqueia. `None` = ocupado, tente depois.
+    pub fn try_bank(&self) -> Option<Option<Arc<SampleBank>>> {
+        self.bank.try_lock().ok().map(|g| g.clone())
+    }
+    pub fn publish_bank(&self, bank: Option<Arc<SampleBank>>) {
+        *self.bank.lock().unwrap_or_else(|p| p.into_inner()) = bank;
+        self.bank_version.fetch_add(1, Ordering::Release);
+    }
+
+    /// Troca só os marcadores (os samples ficam). Devolve os slices finais.
+    pub fn apply_markers(&self, markers: &[usize]) {
+        let Some(old) = self.bank() else { return };
+        let total = old.total_frames();
+        let slices = slicer::slices_from_markers(markers, total);
+        let final_markers = slicer::markers_from_slices(&slices);
+        self.publish_bank(Some(Arc::new(SampleBank {
+            samples: old.samples.clone(),
+            channels: old.channels,
+            sample_rate: old.sample_rate,
+            slices,
+        })));
+        self.lock_persist().markers = final_markers;
+    }
+
+    // ---------- teclas dos pads ----------
+    /// Teclas atuais (padrão estilo Koala nos 9 primeiros: Q W E / A S D / Z X C).
+    pub fn pad_keys(&self) -> Vec<String> {
+        const DEFAULT: [&str; 9] = ["Z", "X", "C", "A", "S", "D", "Q", "W", "E"];
+        let mut keys = self.lock_persist().pad_keys.clone();
+        if keys.is_empty() {
+            keys = DEFAULT.iter().map(|s| s.to_string()).collect();
+        }
+        keys.resize(PAD_COUNT, String::new());
+        keys
+    }
+    /// Associa uma tecla ao pad (`""` limpa). Remove a mesma tecla de outro pad.
+    pub fn set_pad_key(&self, idx: usize, key: &str) {
+        if idx >= PAD_COUNT {
+            return;
+        }
+        let mut keys = self.pad_keys();
+        if !key.is_empty() {
+            for k in keys.iter_mut().filter(|k| k.as_str() == key) {
+                k.clear();
+            }
+        }
+        keys[idx] = key.to_string();
+        self.lock_persist().pad_keys = keys;
+    }
+
+    // ---------- pads (GUI -> áudio, sem trava) ----------
+    fn pad_index(key: u8) -> Option<usize> {
+        key.checked_sub(BASE_NOTE).map(|i| i as usize).filter(|&i| i < PAD_COUNT)
+    }
+    pub fn pad_press(&self, key: u8) {
+        if let Some(i) = Self::pad_index(key) {
+            self.pad_down[i].store(true, Ordering::Release);
+        }
+    }
+    pub fn pad_release(&self, key: u8) {
+        if let Some(i) = Self::pad_index(key) {
+            self.pad_up[i].store(true, Ordering::Release);
+        }
+    }
+    /// Esvazia os pedidos de pad. `f(key, apertou)`.
+    pub fn drain_pads(&self, mut f: impl FnMut(u8, bool)) {
+        for i in 0..PAD_COUNT {
+            let key = BASE_NOTE + i as u8;
+            if self.pad_down[i].swap(false, Ordering::Acquire) {
+                f(key, true);
+            }
+            if self.pad_up[i].swap(false, Ordering::Acquire) {
+                f(key, false);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn shared() -> Arc<Shared> {
+        Shared::new(Arc::new(Mutex::new(PersistState::default())))
+    }
+
+    #[test]
+    fn persist_roundtrips_through_json() {
+        let mut p = PersistState::default();
+        p.markers = vec![0, 1000, 5000];
+        p.sample_bpm = Some(93.5);
+        p.settings.sync = true;
+        let json = serde_json::to_string(&p).unwrap();
+        let back: PersistState = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.markers, p.markers);
+        assert_eq!(back.sample_bpm, Some(93.5));
+        assert!(back.settings.sync);
+    }
+
+    #[test]
+    fn old_or_partial_state_still_loads() {
+        let back: PersistState = serde_json::from_str("{}").unwrap();
+        assert!(back.sample_wav.is_none());
+        assert_eq!(back.settings, Settings::default());
+    }
+
+    #[test]
+    fn smart_bpm_ratio_needs_all_three_pieces() {
+        let s = shared();
+        s.set_sample_bpm(Some(100.0));
+        s.set_host_bpm(120.0);
+        assert_eq!(s.sync_ratio(), 1.0, "sync desligado");
+        let mut st = s.settings();
+        st.sync = true;
+        s.apply_settings(&st);
+        assert!((s.sync_ratio() - 1.2).abs() < 1e-9);
+        s.set_sample_bpm(None);
+        assert_eq!(s.sync_ratio(), 1.0, "sem BPM da amostra");
+    }
+
+    #[test]
+    fn pitch_twelve_semitones_doubles_the_rate() {
+        let s = shared();
+        let mut st = s.settings();
+        st.pitch_st = 12.0;
+        s.apply_settings(&st);
+        assert!((s.voice_params(48_000.0).rate_ratio - 2.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn pad_requests_are_delivered_once() {
+        let s = shared();
+        s.pad_press(BASE_NOTE + 3);
+        s.pad_release(BASE_NOTE + 3);
+        s.pad_press(10); // fora do mapa: ignorado
+        let mut got = Vec::new();
+        s.drain_pads(|k, d| got.push((k, d)));
+        assert_eq!(got, vec![(BASE_NOTE + 3, true), (BASE_NOTE + 3, false)]);
+        let mut again = 0;
+        s.drain_pads(|_, _| again += 1);
+        assert_eq!(again, 0);
+    }
+
+    #[test]
+    fn apply_markers_rebuilds_slices_and_persists() {
+        let s = shared();
+        s.publish_bank(Some(Arc::new(SampleBank {
+            samples: Arc::new(vec![0.0; 10_000]),
+            channels: 1,
+            sample_rate: 48_000,
+            slices: vec![],
+        })));
+        s.apply_markers(&[3000, 6000]);
+        assert_eq!(s.bank().unwrap().slices.len(), 3);
+        assert_eq!(s.lock_persist().markers, vec![0, 3000, 6000]);
+    }
+}

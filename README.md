@@ -1,34 +1,45 @@
 # MP4 to Timeline
 
-Plugin CLAP (Windows) que abre um arquivo de vídeo **MP4 local** (nunca da internet),
-extrai o áudio, mostra um editor estilo Edison (preview do vídeo + waveform
-com alças de corte) e permite arrastar o trecho cortado direto para a
-timeline do FL Studio como um arquivo de áudio nativo.
+Sampler/slicer **VST3** para Windows. Abre um vídeo MP4 local (ou recebe do celular
+pelo Wi-Fi), extrai o áudio com FFmpeg, detecta o BPM e fatia em pads. Cada slice
+é uma **nota MIDI** (a partir de C3 = 36): desenhe as notas no piano roll do FL
+Studio e o áudio sai pela saída do plugin, pelo mixer do FL.
 
-## Stack
+## Como usar
 
-- Rust + [nice-plug](https://github.com/nice-plug/nice-plug) (CLAP) + egui, mesmo padrão do Comp Dynamics EQ.
-- Extração de áudio via **FFmpeg 9.1 "Gauss"** (build estático oficial do Windows), baixado no CI e empacotado junto do `.clap` — nada precisa ser instalado na máquina do usuário final.
-- Drag-and-drop nativo via OLE (`IDropSource`/`IDataObject`, `CF_HDROP`) — o arquivo cortado sai do plugin como um drag de arquivo de verdade, não uma gambiarra interna.
+1. Instale com `MP4ToTimeline-Setup.exe` e escaneie os plugins no FL Studio.
+2. Adicione **MP4 to Timeline** como gerador (instrumento).
+3. **Abrir MP4...** (ou mande pelo app do celular). O plugin já fatia sozinho.
+4. Ajuste os cortes: duplo clique na onda cria marcador, arraste para mover, botão
+   direito no marcador apaga. Ou refatie por transientes, grade do BPM ou partes iguais.
+5. Toque os pads (3x3, com a forma de onda de cada slice) ou as teclas. Botão
+   direito num pad + apertar uma tecla associa a tecla. Padrão: Z X C / A S D / Q W E.
+6. Piano roll: nota C3 = slice 1, C#3 = slice 2, e assim por diante.
+
+## Recursos
+
+- **Smart BPM**: detecta o BPM da amostra e, ligado, acompanha o BPM do projeto do FL
+  (muda velocidade e tom juntos).
+- Modos: *Slice inteiro* (one-shot) ou *Segurar nota* (gate, com release).
+- Volume e transposição; o áudio e os marcadores ficam salvos dentro do projeto do FL.
+- Envio pelo celular (Wi-Fi) com o app Android, como antes.
+- Atualização automática pela release `latest` do GitHub.
 
 ## Estrutura
 
-- `src/trim.rs` — matemática pura de corte (testada de verdade, 8/8 passando).
-- `src/audio_extract.rs` — chama o `ffmpeg.exe` empacotado, lê/escreve WAV (testado, 3/3 passando).
-- `src/gui.rs` — desenho egui: tira de vídeo + waveform + alças de corte.
-- `src/drag_export.rs` / `src/win_drag_source.rs` — drag nativo Windows (só compila/roda no Windows; revisado linha a linha contra a API da crate `windows` 0.58, mas não compilado de verdade aqui — mesma ressalva que valeu para o Multi Code Compress).
-- `src/lib.rs` — ponto de entrada do plugin CLAP (`nice_plug::clap_export!`).
+- `core/` - lógica pura, testada no CI Linux: `bpm.rs`, `slicer.rs`, `sampler.rs`,
+  `trim.rs`, `audio_extract.rs` (FFmpeg), `phone_link.rs` (Wi-Fi com o celular).
+- `plugin/` - VST3 (nice-plug + egui): `shared.rs`, `loader.rs`, `gui.rs`, `updater.rs`.
+- `installer/` - Inno Setup (instala em `Common Files\VST3\MP4ToTimeline.vst3`).
+- `android/` - app que envia o MP4 para o plugin.
 
 ## Build
 
-O GitHub Actions (`.github/workflows/build.yml`) tem dois jobs:
+O GitHub Actions roda os testes do core, compila o VST3, empacota o
+`ffmpeg.exe` dentro do bundle, gera o instalador e o APK, e publica a release `latest`.
 
-1. **logic-tests** (Ubuntu): compila e roda os testes de `trim` e `audio_extract` — não depende de Windows nem de CLAP host.
-2. **vst-windows**: baixa o FFmpeg 9.1 estático, compila o `.clap` em release e empacota tudo (`MP4ToTimeline.clap` + `ffmpeg.exe`) como artifact do workflow.
+## Limitações conhecidas
 
-Instale o `.clap` resultante em `C:\Program Files\Common Files\CLAP\`.
-
-## Status / riscos conhecidos
-
-- A extração de áudio e o corte são testados de verdade (compilação + testes unitários rodados).
-- A integração com o host CLAP (`lib.rs`) e o drag nativo do Windows (`win_drag_source.rs`) foram revisados contra a documentação/API real, mas só serão validados de fato quando o Actions compilar no Windows — mande o log se der erro, que corrijo o trecho pontual.
+- O Smart BPM muda velocidade e tom juntos (sem preservar o tom).
+- Volume, Tom e Release ainda não aparecem como parâmetros automatizáveis no FL.
+- Teclas dos pads funcionam com a janela do plugin em foco.

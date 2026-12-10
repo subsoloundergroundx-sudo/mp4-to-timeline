@@ -1,9 +1,9 @@
 [package]
 name = "mp4_to_timeline"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 license = "GPL-2.0-only"
-description = "MP4 to Timeline — CLAP plugin: drop a local MP4, trim its audio like Edison, drag the cut onto your DAW timeline."
+description = "MP4 to Timeline - VST3 sampler/slicer: open a local MP4, auto-slice its audio into pads, play the slices from the FL Studio piano roll."
 
 [lib]
 crate-type = ["cdylib"]
@@ -15,24 +15,15 @@ nice-plug = { version = "0.4", default-features = false, features = ["editor", "
 nice-plug-egui = "0.6"
 egui = { version = "0.37", default-features = false, features = ["bytemuck", "default_fonts"] }
 rfd = "0.15"            # native file picker (local files only, no network)
+serde = { version = "1", features = ["derive"] }
 anyhow = "1"
 log = "0.4"
 
+[dev-dependencies]
+serde_json = "1"
+
 [target.'cfg(windows)'.dependencies]
-windows-core = "0.58"
 windows = { version = "0.58", features = [
     "Win32_Foundation",
-    "implement",
     "Win32_System_LibraryLoader",
-    "Win32_Graphics_Gdi",
-    "Win32_System_Com",
-    "Win32_System_Com_StructuredStorage",
-    "Win32_System_Memory",
-    "Win32_System_Ole",
-    "Win32_System_SystemServices",
-    "Win32_UI_Shell",
-"Win32_UI_Input_KeyboardAndMouse",
-"Win32_UI_WindowsAndMessaging",
-"Win32_System_Threading",
 ] }
-

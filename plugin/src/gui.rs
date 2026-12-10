@@ -1,361 +1,673 @@
-//! Edison-style editor: video preview on top, waveform + trim handles below.
-//! Minimalist on purpose — no toolbars, no extra panels. Pure egui drawing
-//! code — no plugin-framework types leak in here, so this file stays easy
-//! to reason about even though it can't be unit-tested headlessly (egui
-//! needs a `Context` with an active frame).
+//! Interface do sampler: waveform com marcadores, pads 4x4, BPM e ajustes.
+//!
+//! O plugin NÃƒO toca Ã¡udio por conta prÃ³pria: pads e cliques na waveform
+//! viram pedidos para a thread de Ã¡udio (`Shared::pad_press`), que renderiza
+//! pelo mesmo caminho das notas MIDI â€” o som sai pelo mixer do FL Studio.
 
-use egui::{Color32, Pos2, Rect, Sense, Stroke, Ui, Vec2};
+use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, Ui, Vec2};
+use mp4_to_timeline_core::sampler::{note_name, SampleBank, BASE_NOTE};
+use mp4_to_timeline_core::slicer::{self, MAX_SLICES, MIN_SLICE_FRAMES};
+use std::path::Path;
+use std::sync::Arc;
 
-use mp4_to_timeline_core::trim::TrimRange;
+use crate::shared::{Shared, PAD_COUNT};
+use crate::{loader, updater};
 
-const MIN_VISIBLE_FRAMES: usize = 512; // deepest zoom: ~10ms window at 48kHz
-const ZOOM_STEP: f32 = 1.15; // per mouse-wheel notch
+const ZOOM_STEP: f32 = 1.15;
+const MIN_VISIBLE_FRAMES: usize = 512;
+const PAD_COLUMNS: usize = 44;
 
-pub struct EditorState {
-    pub samples: Vec<f32>,
-    pub channels: usize,
-    pub sample_rate: u32,
-    pub selection: Option<TrimRange>,
-    pub playhead_frame: usize,
-    pub video_path: Option<std::path::PathBuf>,
-    pub video_thumb: Option<egui::TextureHandle>,
-    /// The WAV last written for the current selection (see `lib.rs`), ready
-    /// to be handed to the OS as a native file drag the moment the user
-    /// drags the selected region out.
-    pub last_export_path: Option<std::path::PathBuf>,
-
-    // Zoom window, in frames. `view_end` is exclusive, like `TrimRange`.
-    view_start: usize,
-    view_end: usize,
-
-    dragging_handle: Option<DragHandle>,
-    /// Picos por coluna de pixel, guardados para não recalcular o áudio
-    /// inteiro a cada quadro (era isso que travava a seleção).
-    pub peak_cache: Option<((usize, usize, usize, usize), Vec<f32>)>,
-}
+const ACCENT: Color32 = Color32::from_rgb(90, 200, 230);
+const MARKER: Color32 = Color32::from_rgb(255, 170, 60);
 
 #[derive(Clone, Copy, PartialEq)]
-enum DragHandle {
-    Start,
-    End,
+enum SliceMode {
+    Transients,
+    Grid,
+    Even,
 }
 
-/// What happened in the editor this frame, for `lib.rs` to act on.
-#[derive(Default)]
-pub struct WaveformEvents {
-    pub selection_changed: bool,
-    /// The user pressed and dragged on the already-selected region (not a
-    /// handle) — this is the "pick it up and throw it at the timeline"
-    /// gesture. `lib.rs` responds by starting the native OS file drag.
-    pub export_drag_started: bool,
+/// (rÃ³tulo, batidas por slice)
+const GRID_DIVS: [(&str, f64); 5] = [
+    ("1 compasso", 4.0),
+    ("1/2 compasso", 2.0),
+    ("1 batida", 1.0),
+    ("1/2 batida", 0.5),
+    ("1/4 de batida", 0.25),
+];
+
+pub struct EditorState {
+    shared: Arc<Shared>,
+    bank: Option<Arc<SampleBank>>,
+    seen_version: u64,
+
+    view_start: usize,
+    view_end: usize,
+    peak_cache: Option<((usize, usize, usize, usize, usize), Vec<f32>)>,
+    pad_peaks: Vec<Vec<f32>>,
+
+    selected: Option<usize>,
+    page: usize,
+    pad_pressed: Vec<bool>,
+    key_held: Vec<bool>,
+    learning: Option<usize>,
+    wave_audition: Option<usize>,
+
+    mode: SliceMode,
+    sensitivity: f32,
+    grid_div: usize,
+    even_n: usize,
 }
 
 impl EditorState {
-    pub fn new() -> Self {
+    pub fn new(shared: Arc<Shared>) -> Self {
         Self {
-            samples: Vec::new(),
-            channels: 2,
-            sample_rate: 48_000,
-            selection: None,
-            playhead_frame: 0,
-            video_path: None,
-            video_thumb: None,
-            last_export_path: None,
+            shared,
+            bank: None,
+            seen_version: u64::MAX,
             view_start: 0,
             view_end: 0,
-            dragging_handle: None,
             peak_cache: None,
+            pad_peaks: Vec::new(),
+            selected: None,
+            page: 0,
+            pad_pressed: vec![false; PAD_COUNT],
+            key_held: vec![false; PAD_COUNT],
+            learning: None,
+            wave_audition: None,
+            mode: SliceMode::Transients,
+            sensitivity: 0.5,
+            grid_div: 3,
+            even_n: 16,
         }
     }
 
-    pub fn total_frames(&self) -> usize {
-        mp4_to_timeline_core::trim::frame_count(&self.samples, self.channels.max(1))
+    fn reset_view(&mut self) {
+        self.view_start = 0;
+        self.view_end = self.bank.as_ref().map(|b| b.total_frames()).unwrap_or(0).max(1);
     }
 
-    /// Um pico por coluna de pixel da janela visível. Calculado uma vez por
-    /// zoom/tamanho e reaproveitado nos quadros seguintes. Função livre (e não
-    /// método) para o desenho poder usar os outros campos ao mesmo tempo.
-    fn compute_peaks(
-        samples: &[f32],
-        cache: &mut Option<((usize, usize, usize, usize), Vec<f32>)>,
-        view_start: usize,
-        view_len: usize,
-        px_w: usize,
-        total: usize,
-        channels: usize,
-    ) -> Vec<f32> {
-        let key = (view_start, view_len, px_w, total);
-        if let Some((k, v)) = cache.as_ref() {
-            if *k == key {
-                return v.clone();
+    /// Puxa o banco novo (carregado em segundo plano ou editado) para a GUI.
+    fn sync_bank(&mut self) {
+        let v = self.shared.bank_version();
+        if v == self.seen_version {
+            return;
+        }
+        self.seen_version = v;
+        let new = self.shared.bank();
+        let samples_changed = match (&self.bank, &new) {
+            (Some(a), Some(b)) => !Arc::ptr_eq(&a.samples, &b.samples),
+            (None, None) => false,
+            _ => true,
+        };
+        self.bank = new;
+        if samples_changed {
+            self.peak_cache = None;
+            self.selected = None;
+            self.page = 0;
+            self.reset_view();
+        }
+        let n = self.bank.as_ref().map(|b| b.slices.len()).unwrap_or(0);
+        if self.selected.map_or(false, |s| s >= n) {
+            self.selected = None;
+        }
+        self.rebuild_pad_peaks();
+    }
+
+    fn rebuild_pad_peaks(&mut self) {
+        self.pad_peaks.clear();
+        let Some(bank) = &self.bank else { return };
+        let total = bank.total_frames();
+        for sl in &bank.slices {
+            let mut p = column_peaks(&bank.samples, bank.channels.max(1), sl.start, sl.len(), PAD_COLUMNS, total);
+            let max = p.iter().cloned().fold(0.001f32, f32::max);
+            for v in p.iter_mut() {
+                *v /= max;
             }
+            self.pad_peaks.push(p);
         }
-        let mut out = vec![0.0f32; px_w];
-        for px in 0..px_w {
-            let f0 = view_start + (px as f32 / px_w as f32 * view_len as f32) as usize;
-            let f1 = view_start + (((px + 1) as f32 / px_w as f32) * view_len as f32) as usize;
-            let f1 = f1.max(f0 + 1).min(total);
-            let mut peak = 0.0f32;
-            for f in f0..f1 {
-                let base = f * channels;
-                for c in 0..channels {
-                    if let Some(s) = samples.get(base + c) {
-                        peak = peak.max(s.abs());
+    }
+
+    // ======================= desenho principal =======================
+
+    pub fn ui(&mut self, ui: &mut Ui, plugin_dir: &Path) {
+        self.sync_bank();
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            self.draw_top_bar(ui, plugin_dir);
+            ui.add_space(2.0);
+            self.draw_bpm_row(ui);
+            self.draw_slice_row(ui);
+            ui.add_space(4.0);
+
+            ui.horizontal_top(|ui| {
+                let wave_w = (ui.available_width() - 290.0).max(320.0);
+                ui.vertical(|ui| {
+                    let (rect, _) = ui.allocate_exact_size(Vec2::new(wave_w, 230.0), Sense::hover());
+                    self.draw_waveform(ui, rect);
+                    ui.weak("Duplo clique: novo marcador | botÃ£o direito no marcador: apagar | roda: zoom | Shift+roda: mover");
+                    ui.add_space(6.0);
+                    self.draw_settings(ui);
+                });
+                ui.add_space(10.0);
+                ui.vertical(|ui| self.draw_pads(ui));
+            });
+        });
+        // Status, BPM do host e carregamento chegam de outras threads.
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
+    }
+
+    fn draw_top_bar(&mut self, ui: &mut Ui, plugin_dir: &Path) {
+        ui.horizontal(|ui| {
+            if ui.button("Abrir MP4...").clicked() {
+                let shared = self.shared.clone();
+                let dir = plugin_dir.to_path_buf();
+                std::thread::spawn(move || {
+                    if let Some(path) = rfd::FileDialog::new()
+                        .add_filter("Video", &["mp4", "mov", "mkv", "m4v", "webm"])
+                        .pick_file()
+                    {
+                        loader::spawn_load_video(shared, dir, path);
                     }
+                });
+            }
+            if ui.button("Mostrar WAV").clicked() {
+                let wav = self.shared.persist.lock().unwrap_or_else(|p| p.into_inner()).sample_wav.clone();
+                if let Some(wav) = wav {
+                    reveal_in_explorer(Path::new(&wav));
                 }
             }
-            out[px] = peak;
-        }
-        *cache = Some((key, out.clone()));
-        out
+            ui.label(self.shared.status());
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.weak(format!("build {} - {}", updater::build_id(), updater::status()));
+            });
+        });
     }
 
-    /// Call once right after loading a new video's audio, so the zoom
-    /// window starts showing the whole waveform.
-    pub fn reset_view_to_full(&mut self) {
-        self.view_start = 0;
-        self.view_end = self.total_frames().max(1);
+    fn draw_bpm_row(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            ui.label("BPM da amostra:");
+            let mut bpm = self.shared.sample_bpm().unwrap_or(0.0) as f32;
+            let resp = ui.add(egui::DragValue::new(&mut bpm).range(0.0..=300.0).speed(0.1).fixed_decimals(2));
+            if resp.changed() {
+                self.shared.set_sample_bpm((bpm > 0.0).then_some(bpm as f64));
+            }
+            if ui.button("Detectar").clicked() {
+                loader::spawn_detect_bpm(self.shared.clone());
+            }
+            if ui.button("/2").on_hover_text("Metade do BPM (se detectou o dobro)").clicked() && bpm > 0.0 {
+                self.shared.set_sample_bpm(Some(bpm as f64 / 2.0));
+            }
+            if ui.button("x2").on_hover_text("Dobro do BPM (se detectou a metade)").clicked() && bpm > 0.0 {
+                self.shared.set_sample_bpm(Some(bpm as f64 * 2.0));
+            }
+            ui.separator();
+            match self.shared.host_bpm() {
+                Some(h) => ui.label(format!("Projeto (FL): {h:.2} BPM")),
+                None => ui.weak("Projeto (FL): aguardando o host..."),
+            };
+            let mut st = self.shared.settings();
+            if ui.checkbox(&mut st.sync, "Smart BPM: ajustar ao projeto").changed() {
+                self.shared.apply_settings(&st);
+            }
+            if st.sync {
+                let ratio = self.shared.sync_ratio();
+                if (ratio - 1.0).abs() > 1e-6 {
+                    ui.weak(format!("velocidade x{ratio:.3}"));
+                } else {
+                    ui.weak("(precisa do BPM da amostra e do projeto)");
+                }
+            }
+        });
     }
 
-    pub fn draw_video_strip(&self, ui: &mut Ui, rect: Rect) {
-        ui.painter().rect_filled(rect, 4.0, Color32::from_gray(18));
-        if let Some(tex) = &self.video_thumb {
-            ui.painter().image(
-                tex.id(),
-                rect,
-                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                Color32::WHITE,
-            );
+    fn draw_slice_row(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            ui.label("Fatiar por:");
+            let label = match self.mode {
+                SliceMode::Transients => "Transientes",
+                SliceMode::Grid => "Grade do BPM",
+                SliceMode::Even => "Partes iguais",
+            };
+            egui::ComboBox::from_id_salt("slice_mode").selected_text(label).show_ui(ui, |ui| {
+                ui.selectable_value(&mut self.mode, SliceMode::Transients, "Transientes");
+                ui.selectable_value(&mut self.mode, SliceMode::Grid, "Grade do BPM");
+                ui.selectable_value(&mut self.mode, SliceMode::Even, "Partes iguais");
+            });
+            match self.mode {
+                SliceMode::Transients => {
+                    ui.add(egui::Slider::new(&mut self.sensitivity, 0.0..=1.0).text("sensibilidade"));
+                }
+                SliceMode::Grid => {
+                    egui::ComboBox::from_id_salt("grid_div")
+                        .selected_text(GRID_DIVS[self.grid_div].0)
+                        .show_ui(ui, |ui| {
+                            for (i, (name, _)) in GRID_DIVS.iter().enumerate() {
+                                ui.selectable_value(&mut self.grid_div, i, *name);
+                            }
+                        });
+                }
+                SliceMode::Even => {
+                    ui.add(egui::DragValue::new(&mut self.even_n).range(2..=MAX_SLICES).suffix(" partes"));
+                }
+            }
+            if ui.button("Fatiar").clicked() {
+                self.apply_slicing();
+            }
+            if ui.button("Ver tudo").clicked() {
+                self.reset_view();
+            }
+            let n = self.bank.as_ref().map(|b| b.slices.len()).unwrap_or(0);
+            ui.weak(format!("{n} slices (mÃ¡x. {MAX_SLICES})"));
+        });
+    }
+
+    fn apply_slicing(&mut self) {
+        let Some(bank) = self.bank.clone() else {
+            self.shared.set_status("Abra um MP4 primeiro.");
+            return;
+        };
+        let total = bank.total_frames();
+        let ch = bank.channels.max(1);
+        let markers = match self.mode {
+            SliceMode::Transients => {
+                slicer::transient_markers(&bank.samples, ch, bank.sample_rate, self.sensitivity, 40.0)
+            }
+            SliceMode::Even => slicer::even_markers(total, self.even_n),
+            SliceMode::Grid => {
+                let Some(bpm) = self.shared.sample_bpm() else {
+                    self.shared.set_status("Defina o BPM da amostra (Detectar ou digitar) para fatiar pela grade.");
+                    return;
+                };
+                // A grade comeÃ§a no primeiro ataque, nÃ£o no silÃªncio inicial.
+                let first = slicer::transient_markers(&bank.samples, ch, bank.sample_rate, 0.8, 40.0)
+                    .get(1)
+                    .copied()
+                    .unwrap_or(0);
+                slicer::grid_markers(total, bank.sample_rate, bpm, GRID_DIVS[self.grid_div].1, first)
+            }
+        };
+        let count = markers.len();
+        self.shared.apply_markers(&markers);
+        self.shared.set_status(if count >= MAX_SLICES {
+            format!("Fatiado em {MAX_SLICES} slices (limite). Use uma divisÃ£o maior ou diminua a sensibilidade.")
         } else {
-            ui.painter().text(
-                rect.center(),
-                egui::Align2::CENTER_CENTER,
-                "arraste um MP4 local aqui",
-                egui::FontId::proportional(14.0),
-                Color32::from_gray(140),
-            );
-        }
+            format!("Fatiado em {count} slices.")
+        });
     }
 
-    /// Draws the waveform (within the current zoom window) and trim
-    /// handles, handles mouse-wheel zoom centered on the cursor, and
-    /// reports what happened this frame via `WaveformEvents`.
-    pub fn draw_waveform(&mut self, ui: &mut Ui, rect: Rect) -> WaveformEvents {
-        let mut events = WaveformEvents::default();
-        let total = self.total_frames().max(1);
-        if self.view_end == 0 {
-            self.reset_view_to_full();
-        }
+    // ======================= waveform =======================
 
+    fn draw_waveform(&mut self, ui: &mut Ui, rect: Rect) {
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 4.0, Color32::from_gray(24));
+        let Some(bank) = self.bank.clone() else {
+            painter.text(
+                rect.center(),
+                Align2::CENTER_CENTER,
+                "Abra um MP4 (botÃ£o acima) ou envie do celular",
+                FontId::proportional(14.0),
+                Color32::from_gray(140),
+            );
+            return;
+        };
+        let total = bank.total_frames().max(1);
+        let ch = bank.channels.max(1);
+        if self.view_end == 0 || self.view_end > total || self.view_start >= self.view_end {
+            self.reset_view();
+        }
 
-        // --- Mouse-wheel zoom, centered on the cursor position ---
-        let hover_pos = ui.ctx().pointer_hover_pos();
-        let is_hovering_waveform = hover_pos.map(|p| rect.contains(p)).unwrap_or(false);
-        if is_hovering_waveform {
-            let scroll = ui.input(|i| i.smooth_scroll_delta.y);
-            if scroll.abs() > 0.0 {
-                let pos = hover_pos.unwrap();
-                let view_len = (self.view_end - self.view_start).max(1);
-                let anchor_frac = ((pos.x - rect.left()) / rect.width()).clamp(0.0, 1.0);
-                let anchor_frame = self.view_start + (anchor_frac * view_len as f32) as usize;
-
-                let zoom_in = scroll > 0.0;
-                let new_len = if zoom_in {
-                    ((view_len as f32 / ZOOM_STEP) as usize).max(MIN_VISIBLE_FRAMES)
+        // ---- zoom (roda) e deslocamento (Shift+roda / roda horizontal) ----
+        let hover = ui.ctx().pointer_hover_pos().filter(|p| rect.contains(*p));
+        if let Some(pos) = hover {
+            let (sy, sx, shift) = ui.input(|i| (i.smooth_scroll_delta.y, i.smooth_scroll_delta.x, i.modifiers.shift));
+            let view_len = (self.view_end - self.view_start).max(1);
+            if shift || sx.abs() > 0.0 {
+                let d = if shift { sy } else { sx };
+                let delta = (-d / rect.width() * view_len as f32) as isize;
+                let max_start = total.saturating_sub(view_len) as isize;
+                let new_start = (self.view_start as isize + delta).clamp(0, max_start) as usize;
+                self.view_start = new_start;
+                self.view_end = new_start + view_len;
+            } else if sy.abs() > 0.0 {
+                let frac = ((pos.x - rect.left()) / rect.width()).clamp(0.0, 1.0);
+                let anchor = self.view_start + (frac * view_len as f32) as usize;
+                let new_len = if sy > 0.0 {
+                    ((view_len as f32 / ZOOM_STEP) as usize).max(MIN_VISIBLE_FRAMES.min(total))
                 } else {
                     ((view_len as f32 * ZOOM_STEP) as usize).min(total)
                 };
-
-                // Keep the frame under the cursor fixed in place while the
-                // window grows/shrinks around it.
-                let new_start = anchor_frame.saturating_sub((anchor_frac * new_len as f32) as usize);
-                let new_start = new_start.min(total.saturating_sub(new_len));
+                let new_start = anchor.saturating_sub((frac * new_len as f32) as usize).min(total.saturating_sub(new_len));
                 self.view_start = new_start;
                 self.view_end = (new_start + new_len).min(total);
             }
         }
 
-        let view_len = (self.view_end - self.view_start).max(1) as f32;
-        let frame_to_x = |frame: usize| -> f32 {
-            rect.left() + ((frame.saturating_sub(self.view_start)) as f32 / view_len) * rect.width()
-        };
-        let x_to_frame = |x: f32| -> usize {
-            self.view_start
-                + (((x - rect.left()) / rect.width()).clamp(0.0, 1.0) * view_len) as usize
-        };
+        let vs = self.view_start;
+        let vl = (self.view_end - self.view_start).max(1);
+        let frame_to_x = move |f: usize| rect.left() + (f.saturating_sub(vs) as f32 / vl as f32) * rect.width();
+        let x_to_frame = move |x: f32| vs + (((x - rect.left()) / rect.width()).clamp(0.0, 1.0) * vl as f32) as usize;
 
-        // --- Waveform: one min/max peak pair per horizontal pixel, drawn
-        // only for the visible (zoomed) window, so it stays detailed no
-        // matter how far in you scroll. ---
-        if !self.samples.is_empty() {
-            let channels = self.channels.max(1);
-            let mid_y = rect.center().y;
-            let half_h = rect.height() * 0.45;
-            let px_w = rect.width().max(1.0) as usize;
-            let peaks = Self::compute_peaks(
-                &self.samples,
-                &mut self.peak_cache,
-                self.view_start,
-                (self.view_end - self.view_start).max(1),
-                px_w,
-                total,
-                channels,
+        // ---- fundo dos slices ----
+        for (i, sl) in bank.slices.iter().enumerate() {
+            if sl.end <= vs || sl.start >= vs + vl {
+                continue;
+            }
+            let r = Rect::from_min_max(
+                Pos2::new(frame_to_x(sl.start).max(rect.left()), rect.top()),
+                Pos2::new(frame_to_x(sl.end).min(rect.right()), rect.bottom()),
             );
-            for px in 0..px_w {
-                let peak = peaks[px];
-                let x = rect.left() + px as f32;
-                painter.line_segment(
-                    [Pos2::new(x, mid_y - peak * half_h), Pos2::new(x, mid_y + peak * half_h)],
-                    Stroke::new(1.0, Color32::from_rgb(90, 200, 230)),
-                );
+            let tint = if self.selected == Some(i) {
+                Color32::from_rgba_unmultiplied(90, 200, 230, 55)
+            } else if i % 2 == 1 {
+                Color32::from_rgba_unmultiplied(255, 255, 255, 10)
+            } else {
+                Color32::TRANSPARENT
+            };
+            painter.rect_filled(r, 0.0, tint);
+        }
+
+        // ---- ondas (um pico por coluna de pixel) ----
+        let px_w = rect.width().max(1.0) as usize;
+        let key = (vs, vl, px_w, total, Arc::as_ptr(&bank.samples) as usize);
+        let peaks = match &self.peak_cache {
+            Some((k, p)) if *k == key => p.clone(),
+            _ => {
+                let p = column_peaks(&bank.samples, ch, vs, vl, px_w, total);
+                self.peak_cache = Some((key, p.clone()));
+                p
+            }
+        };
+        let mid_y = rect.center().y;
+        let half_h = rect.height() * 0.45;
+        for (px, peak) in peaks.iter().enumerate() {
+            let x = rect.left() + px as f32;
+            painter.line_segment(
+                [Pos2::new(x, mid_y - peak * half_h), Pos2::new(x, mid_y + peak * half_h)],
+                Stroke::new(1.0, ACCENT),
+            );
+        }
+
+        // ---- interaÃ§Ã£o: base (tocar/duplo clique) ----
+        let base = ui.interact(rect, ui.make_persistent_id("wave_base"), Sense::click_and_drag());
+
+        // ---- marcadores (por cima da base) ----
+        let mut new_markers: Option<Vec<usize>> = None;
+        let mut marker_hot = false;
+        for (i, sl) in bank.slices.iter().enumerate() {
+            if sl.start < vs || sl.start > vs + vl {
+                continue;
+            }
+            let x = frame_to_x(sl.start);
+            painter.line_segment([Pos2::new(x, rect.top()), Pos2::new(x, rect.bottom())], Stroke::new(1.5, MARKER));
+            painter.text(
+                Pos2::new(x + 3.0, rect.top() + 2.0),
+                Align2::LEFT_TOP,
+                format!("{}", i + 1),
+                FontId::proportional(11.0),
+                Color32::from_rgb(255, 205, 130),
+            );
+            if i == 0 {
+                continue; // o primeiro marcador Ã© sempre o frame 0
+            }
+            let hit = Rect::from_center_size(Pos2::new(x, rect.center().y), Vec2::new(12.0, rect.height()));
+            let resp = ui.interact(hit, ui.make_persistent_id(("marker", i)), Sense::click_and_drag());
+            if resp.hovered() || resp.dragged() {
+                marker_hot = true;
+                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+            }
+            if resp.dragged() {
+                if let Some(pos) = resp.interact_pointer_pos() {
+                    let mut markers = slicer::markers_from_slices(&bank.slices);
+                    let lo = markers[i - 1] + MIN_SLICE_FRAMES;
+                    let hi = markers.get(i + 1).map(|n| n.saturating_sub(MIN_SLICE_FRAMES)).unwrap_or(total.saturating_sub(MIN_SLICE_FRAMES));
+                    markers[i] = x_to_frame(pos.x).clamp(lo, hi.max(lo));
+                    new_markers = Some(markers);
+                }
+            } else if resp.secondary_clicked() {
+                let mut markers = slicer::markers_from_slices(&bank.slices);
+                markers.remove(i);
+                new_markers = Some(markers);
             }
         }
 
-        // Arrastar no fundo não exporta mais: o arrasto direto do plugin
-        // derrubava o host. Use o ícone ≡ (abre o Explorer com o WAV).
-
-
-        // Ícone de arrastar no canto: segure aqui e arraste para a timeline.
-        let grip = Rect::from_min_size(
-            Pos2::new(rect.right() - 40.0, rect.top() + 6.0),
-            Vec2::new(34.0, 24.0),
-        );
-        painter.rect_filled(grip, 6.0, Color32::from_rgba_unmultiplied(90, 200, 230, 110));
-        draw_drag_icon(&painter, grip);
-        // Ícone de arrastar: a parte de baixo do desenho (abaixo).
-
-
-
-        // --- Selection overlay + handles + the "drag this out" body ---
-        if let Some(sel) = self.selection {
-            let x0 = frame_to_x(sel.start).max(rect.left());
-            let x1 = frame_to_x(sel.end).min(rect.right());
-            let sel_rect = Rect::from_min_max(Pos2::new(x0, rect.top()), Pos2::new(x1, rect.bottom()));
-            painter.rect_filled(sel_rect, 0.0, Color32::from_rgba_unmultiplied(90, 200, 230, 40));
-
-            let handle_w = 6.0;
-            let start_rect = Rect::from_center_size(Pos2::new(x0, rect.center().y), Vec2::new(handle_w, rect.height()));
-            let end_rect = Rect::from_center_size(Pos2::new(x1, rect.center().y), Vec2::new(handle_w, rect.height()));
-            painter.rect_filled(start_rect, 2.0, Color32::WHITE);
-            painter.rect_filled(end_rect, 2.0, Color32::WHITE);
-
-            // Área de clique bem maior que o desenho, para pegar fácil.
-            let hit = Vec2::new(16.0, rect.height());
-            let start_hit = Rect::from_center_size(start_rect.center(), hit);
-            let end_hit = Rect::from_center_size(end_rect.center(), hit);
-            let start_resp = ui.interact(start_hit, ui.id().with("trim_start"), Sense::drag());
-            let end_resp = ui.interact(end_hit, ui.id().with("trim_end"), Sense::drag());
-            // The body is everything inside the selection, minus the two
-            // handle strips: dragging it means "pick up this cut and throw
-            // it at the timeline", not "resize the selection".
-            let body_rect = sel_rect.shrink2(Vec2::new(hit.x / 2.0, 0.0));
-            let body_resp = ui.interact(body_rect, ui.id().with("trim_body"), Sense::drag());
-
-            if start_resp.dragged() {
-                self.dragging_handle = Some(DragHandle::Start);
+        if base.double_clicked() {
+            if let Some(pos) = base.interact_pointer_pos() {
+                let f = slicer::snap_to_zero_crossing(&bank.samples, ch, x_to_frame(pos.x), 64);
+                let mut markers = slicer::markers_from_slices(&bank.slices);
+                markers.push(f);
+                new_markers = Some(markers);
             }
-            if end_resp.dragged() {
-                self.dragging_handle = Some(DragHandle::End);
-            }
-            if start_resp.drag_stopped() || end_resp.drag_stopped() {
-                self.dragging_handle = None;
-            }
+        }
 
-            if let Some(pos) = ui.ctx().pointer_latest_pos() {
-                match self.dragging_handle {
-                    Some(DragHandle::Start) => {
-                        let new_start = x_to_frame(pos.x);
-                        self.selection = Some(TrimRange::new_clamped(new_start, sel.end, total));
-                        events.selection_changed = true;
-                    }
-                    Some(DragHandle::End) => {
-                        let new_end = x_to_frame(pos.x);
-                        self.selection = Some(TrimRange::new_clamped(sel.start, new_end, total));
-                        events.selection_changed = true;
-                    }
-                    None => {}
+        // ---- tocar o slice enquanto o botÃ£o estÃ¡ apertado (sai pelo FL) ----
+        let down = base.is_pointer_button_down_on() && !marker_hot;
+        if down && self.wave_audition.is_none() {
+            if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
+                if let Some(idx) = slicer::slice_at(&bank.slices, x_to_frame(pos.x)) {
+                    self.selected = Some(idx);
+                    self.wave_audition = Some(idx);
+                    self.shared.pad_press(BASE_NOTE + idx as u8);
                 }
             }
-
-            // Arrastar o corpo da seleção exporta o trecho cortado para a timeline.
-            if body_resp.drag_started() {
-                events.export_drag_started = true;
+        }
+        if !down {
+            if let Some(idx) = self.wave_audition.take() {
+                self.shared.pad_release(BASE_NOTE + idx as u8);
             }
         }
 
-        // Ícone de arrastar por último: fica por cima da seleção, que cobre o canto.
-        let grip_resp = ui.interact(grip, ui.id().with("export_grip"), Sense::click_and_drag());
-        if grip_resp.drag_started() {
-            events.export_drag_started = true;
+        if let Some(m) = new_markers {
+            self.shared.apply_markers(&m);
         }
-        if grip_resp.clicked() {
-            if let Some(path) = self.last_export_path.clone() {
-                reveal_in_explorer(&path);
+    }
+
+    // ======================= pads =======================
+
+    fn draw_pads(&mut self, ui: &mut Ui) {
+        const PER_PAGE: usize = 9;
+        let n_slices = self.bank.as_ref().map(|b| b.slices.len()).unwrap_or(0);
+        let pages = n_slices.div_ceil(PER_PAGE).max(1);
+        if self.page >= pages {
+            self.page = pages - 1;
+        }
+        let keys = self.shared.pad_keys();
+        self.handle_keyboard(ui, &keys, n_slices);
+
+        ui.horizontal(|ui| {
+            if ui.add_enabled(self.page > 0, egui::Button::new(" < ")).clicked() {
+                self.page -= 1;
+            }
+            ui.label(format!("Pads {}-{}", self.page * PER_PAGE + 1, self.page * PER_PAGE + PER_PAGE));
+            if ui.add_enabled(self.page + 1 < pages, egui::Button::new(" > ")).clicked() {
+                self.page += 1;
+            }
+        });
+        ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+        for row in 0..3 {
+            ui.horizontal(|ui| {
+                for col in 0..3 {
+                    let idx = self.page * PER_PAGE + (2 - row) * 3 + col; // pad 1 embaixo à esquerda
+                    let (rect, resp) = ui.allocate_exact_size(Vec2::new(84.0, 70.0), Sense::click());
+                    let exists = idx < n_slices;
+                    let learning = self.learning == Some(idx);
+                    let mouse = exists && resp.is_pointer_button_down_on();
+                    let pressed = mouse || (exists && self.key_held[idx]);
+                    if exists && resp.secondary_clicked() {
+                        self.learning = Some(idx);
+                    }
+                    let fill = if !exists {
+                        Color32::from_gray(28)
+                    } else if pressed {
+                        ACCENT
+                    } else if learning {
+                        Color32::from_rgb(120, 80, 30)
+                    } else if self.selected == Some(idx) {
+                        Color32::from_rgb(52, 92, 112)
+                    } else if resp.hovered() {
+                        Color32::from_rgb(62, 74, 86)
+                    } else {
+                        Color32::from_rgb(45, 55, 65)
+                    };
+                    let painter = ui.painter_at(rect);
+                    painter.rect_filled(rect, 8.0, fill);
+                    if exists {
+                        let dark = pressed;
+                        if let Some(peaks) = self.pad_peaks.get(idx) {
+                            let mid = rect.center().y + 6.0;
+                            let h = (rect.height() - 28.0) / 2.0;
+                            let step = (rect.width() - 12.0) / PAD_COLUMNS as f32;
+                            let color = if dark { Color32::from_gray(20) } else { Color32::from_rgba_unmultiplied(90, 200, 230, 210) };
+                            for (c, p) in peaks.iter().enumerate() {
+                                let x = rect.left() + 6.0 + c as f32 * step;
+                                painter.line_segment([Pos2::new(x, mid - p * h), Pos2::new(x, mid + p * h)], Stroke::new(1.2, color));
+                            }
+                        }
+                        let tc = if dark { Color32::from_gray(20) } else { Color32::from_gray(215) };
+                        painter.text(rect.left_top() + Vec2::new(6.0, 4.0), Align2::LEFT_TOP, format!("{}", idx + 1), FontId::proportional(12.0), tc);
+                        let label = if learning {
+                            "tecla?".to_string()
+                        } else if keys[idx].is_empty() {
+                            "-".to_string()
+                        } else {
+                            keys[idx].clone()
+                        };
+                        painter.text(rect.right_top() + Vec2::new(-6.0, 4.0), Align2::RIGHT_TOP, label, FontId::proportional(13.0), if learning { Color32::from_rgb(255, 200, 120) } else { tc });
+                        painter.text(
+                            rect.left_bottom() + Vec2::new(6.0, -3.0),
+                            Align2::LEFT_BOTTOM,
+                            note_name(BASE_NOTE + idx as u8),
+                            FontId::proportional(10.0),
+                            Color32::from_gray(140),
+                        );
+                    }
+                    if idx < PAD_COUNT && mouse != self.pad_pressed[idx] {
+                        self.pad_pressed[idx] = mouse;
+                        let key = BASE_NOTE + idx as u8;
+                        if mouse {
+                            self.selected = Some(idx);
+                            self.shared.pad_press(key);
+                        } else {
+                            self.shared.pad_release(key);
+                        }
+                    }
+                }
+            });
+        }
+        if let Some(l) = self.learning {
+            ui.colored_label(Color32::from_rgb(255, 200, 120), format!("Aperte a tecla do pad {} (Esc cancela, Backspace limpa)", l + 1));
+        } else {
+            ui.weak("Botão direito no pad: escolher a tecla");
+        }
+    }
+
+    /// Teclado -> pads (tempo real) e modo "aprender tecla".
+    fn handle_keyboard(&mut self, ui: &mut Ui, keys: &[String], n_slices: usize) {
+        let events = ui.input(|i| i.events.clone());
+        let typing = ui.ctx().egui_wants_keyboard_input();
+        for ev in events {
+            let egui::Event::Key { key, pressed, repeat, .. } = ev else { continue };
+            if let Some(idx) = self.learning {
+                if pressed && !repeat {
+                    match key {
+                        egui::Key::Escape => {}
+                        egui::Key::Backspace | egui::Key::Delete => self.shared.set_pad_key(idx, ""),
+                        k => self.shared.set_pad_key(idx, k.name()),
+                    }
+                    self.learning = None;
+                }
+                continue;
+            }
+            if typing {
+                continue;
+            }
+            let Some(idx) = keys.iter().position(|k| !k.is_empty() && k == key.name()) else { continue };
+            if idx >= n_slices || repeat {
+                continue;
+            }
+            let note = BASE_NOTE + idx as u8;
+            if pressed && !self.key_held[idx] {
+                self.key_held[idx] = true;
+                self.selected = Some(idx);
+                self.shared.pad_press(note);
+            } else if !pressed && self.key_held[idx] {
+                self.key_held[idx] = false;
+                self.shared.pad_release(note);
             }
         }
+    }
 
-        events
+    // ======================= ajustes =======================
+
+    fn draw_settings(&mut self, ui: &mut Ui) {
+        let mut st = self.shared.settings();
+        let before = st;
+        ui.horizontal(|ui| {
+            ui.label("Volume");
+            ui.add(egui::Slider::new(&mut st.gain_db, -24.0..=12.0).suffix(" dB").fixed_decimals(1));
+        });
+        ui.horizontal(|ui| {
+            ui.label("Tom   ");
+            ui.add(egui::Slider::new(&mut st.pitch_st, -12.0..=12.0).suffix(" st").fixed_decimals(1));
+        });
+        ui.horizontal(|ui| {
+            ui.radio_value(&mut st.gate, false, "Slice inteiro");
+            ui.radio_value(&mut st.gate, true, "Segurar nota");
+        });
+        if st.gate {
+            ui.horizontal(|ui| {
+                ui.label("Release");
+                ui.add(egui::Slider::new(&mut st.release_ms, 1.0..=500.0).suffix(" ms").logarithmic(true));
+            });
+        }
+        if st != before {
+            self.shared.apply_settings(&st);
+        }
+
+        ui.add_space(8.0);
+        if let (Some(bank), Some(sel)) = (&self.bank, self.selected) {
+            if let Some(sl) = bank.slices.get(sel) {
+                ui.label(format!(
+                    "Slice {}  |  nota {}  |  {:.2} s",
+                    sel + 1,
+                    note_name(BASE_NOTE + sel as u8),
+                    sl.len() as f64 / bank.sample_rate.max(1) as f64
+                ));
+            }
+        }
+        ui.add_space(4.0);
+        ui.weak(format!("Cada slice Ã© uma nota MIDI, a partir de {} ({}).", note_name(BASE_NOTE), BASE_NOTE));
+        ui.weak("Desenhe as notas no piano roll do FL para montar o beat.");
+        ui.weak("O Ã¡udio sai pela saÃ­da do plugin no mixer do FL.");
     }
 }
 
-/// Abre o Explorer com o WAV selecionado. Você arrasta de lá para a timeline:
-/// arrasto vindo do Explorer é o caminho que o FL aceita sem derrubar o host.
-pub fn reveal_in_explorer(path: &std::path::Path) {
-    let _ = std::process::Command::new("explorer")
-        .arg(format!("/select,{}", path.display()))
-        .spawn();
+/// Um pico (valor absoluto mÃ¡ximo) por coluna, com amostragem em passos para
+/// janelas enormes nÃ£o travarem a interface.
+fn column_peaks(samples: &[f32], ch: usize, f_start: usize, f_len: usize, cols: usize, total: usize) -> Vec<f32> {
+    let mut out = vec![0.0f32; cols];
+    if cols == 0 || f_len == 0 {
+        return out;
+    }
+    for (c, slot) in out.iter_mut().enumerate() {
+        let f0 = f_start + c * f_len / cols;
+        let f1 = (f_start + (c + 1) * f_len / cols).max(f0 + 1).min(total);
+        let stride = (f1.saturating_sub(f0) / 256).max(1);
+        let mut peak = 0.0f32;
+        let mut f = f0;
+        while f < f1 {
+            for k in 0..ch {
+                if let Some(s) = samples.get(f * ch + k) {
+                    peak = peak.max(s.abs());
+                }
+            }
+            f += stride;
+        }
+        *slot = peak;
+    }
+    out
 }
 
-/// Desenha o ícone de arrastar: arquivo de vídeo → seta → mini timeline.
-/// Formas simples (sem imagens), no estilo do Windows 7.
-fn draw_drag_icon(painter: &egui::Painter, r: Rect) {
-    use egui::{Shape, Stroke, StrokeKind};
-    let white = Color32::WHITE;
-    let line = Stroke::new(1.2, white);
-    let cx = r.center().x;
-    let cy = r.center().y;
-
-    // Arquivo de vídeo (esquerda) com triângulo de play.
-    let file = Rect::from_center_size(Pos2::new(cx - 9.0, cy), Vec2::new(10.0, 13.0));
-    painter.rect_stroke(file, 1.5, line, StrokeKind::Inside);
-    let p = file.center();
-    painter.add(Shape::convex_polygon(
-        vec![
-            Pos2::new(p.x - 1.5, p.y - 3.0),
-            Pos2::new(p.x - 1.5, p.y + 3.0),
-            Pos2::new(p.x + 3.0, p.y),
-        ],
-        white,
-        Stroke::NONE,
-    ));
-
-    // Seta (meio).
-    painter.line_segment([Pos2::new(cx - 3.0, cy), Pos2::new(cx + 3.0, cy)], line);
-    painter.add(Shape::convex_polygon(
-        vec![
-            Pos2::new(cx + 3.0, cy - 3.0),
-            Pos2::new(cx + 6.0, cy),
-            Pos2::new(cx + 3.0, cy + 3.0),
-        ],
-        white,
-        Stroke::NONE,
-    ));
-
-    // Mini timeline (direita) com três faixas.
-    let tl = Rect::from_center_size(Pos2::new(cx + 11.0, cy), Vec2::new(10.0, 13.0));
-    painter.rect_stroke(tl, 1.0, line, StrokeKind::Inside);
-    for (i, frac) in [0.8f32, 0.5, 0.65].iter().enumerate() {
-        let y = tl.top() + 3.5 + i as f32 * 3.5;
-        let x1 = tl.left() + 1.5;
-        let x2 = x1 + (tl.width() - 3.0) * frac;
-        painter.line_segment([Pos2::new(x1, y), Pos2::new(x2, y)], Stroke::new(1.5, white));
-    }
-}
-
-impl Default for EditorState {
-    fn default() -> Self {
-        Self::new()
-    }
+/// Abre o Explorer com o WAV selecionado.
+pub fn reveal_in_explorer(path: &Path) {
+    let _ = std::process::Command::new("explorer").arg(format!("/select,{}", path.display())).spawn();
 }

@@ -1,28 +1,34 @@
-//! MP4 to Timeline - a CLAP plugin (Windows only).
+//! MP4 to Timeline - sampler/slicer VST3 (Windows).
 //!
-//! Drop a local MP4 onto the plugin, trim its audio in an Edison-style
-//! editor, and drag the cut straight onto the FL Studio timeline as a
-//! native file drag.
+//! Abre um MP4 local, extrai o áudio (FFmpeg empacotado), detecta o BPM e
+//! fatia em pads. Cada slice é uma nota MIDI a partir de C3 (36): desenhe as
+//! notas no piano roll do FL Studio e o áudio sai pela saída do plugin, como
+//! qualquer instrumento. Nada de arrastar para a timeline: o plugin é o
+//! sampler.
 //!
-//! Modules:
-//! - `gui`          egui drawing: video strip + waveform + trim handles
-//! - `drag_export`  Windows OLE drag source so the DAW accepts the drop
-//! - core crate     trim math + ffmpeg audio extraction (tested on Linux CI)
+//! Módulos:
+//! - `shared`  estado compartilhado GUI <-> áudio (átomos, sem travar o áudio)
+//! - `loader`  extração/restauração do áudio em threads de fundo
+//! - `gui`     interface egui (waveform, marcadores, pads)
+//! - core      BPM, fatiador e motor do sampler (testados em CI Linux)
 
-mod drag_export;
 mod gui;
+mod loader;
+mod shared;
 mod updater;
 
 use gui::EditorState;
-use mp4_to_timeline_core::{audio_extract, phone_link, trim};
+use mp4_to_timeline_core::sampler::{SampleBank, Sampler};
+use mp4_to_timeline_core::phone_link;
 use nice_plug::context::gui::GuiContext;
 use nice_plug::editor::dpi::LogicalSize;
 use nice_plug::prelude::*;
 use nice_plug_egui::{create_egui_editor, EguiEditor, EguiEditorState, EguiNiceSettings, NiceEguiApp, RepaintNotifier};
+use shared::{PersistState, Shared};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-/// Phone->PC receiver (started once per process, when the first editor opens).
+/// Receptor Celular->PC (iniciado uma vez por processo, quando o primeiro editor abre).
 static LINK: std::sync::OnceLock<Option<phone_link::PhoneLink>> = std::sync::OnceLock::new();
 
 fn link() -> Option<&'static phone_link::PhoneLink> {
@@ -45,25 +51,63 @@ fn link() -> Option<&'static phone_link::PhoneLink> {
 
 pub struct Mp4ToTimeline {
     params: Arc<PluginParams>,
+    shared: Arc<Shared>,
     window_state: Arc<EguiEditorState>,
     editor_state: Arc<Mutex<EditorState>>,
     plugin_dir: PathBuf,
+
+    // --- só a thread de áudio mexe nestes ---
+    sampler: Sampler,
+    local_bank: Option<Arc<SampleBank>>,
+    local_version: u64,
+    sample_rate: f32,
 }
 
-/// No audio-processing parameters: this plugin is an import/edit utility.
-#[derive(Params, Default)]
-pub struct PluginParams {}
+/// O que o FL salva no projeto: o WAV usado, os marcadores, o BPM e os ajustes.
+#[derive(Params)]
+pub struct PluginParams {
+    #[persist = "sampler_state"]
+    state: Arc<Mutex<PersistState>>,
+}
 
 impl Default for Mp4ToTimeline {
     fn default() -> Self {
+        let persist = Arc::new(Mutex::new(PersistState::default()));
+        let shared = Shared::new(persist.clone());
         Self {
-            params: Arc::new(PluginParams::default()),
-            window_state: EguiEditorState::from_size(LogicalSize::new(820.0, 520.0), 1.0),
-            editor_state: Arc::new(Mutex::new(EditorState::new())),
-            // Folder of this .clap (where ffmpeg.exe lives), NOT the host's exe folder.
+            params: Arc::new(PluginParams { state: persist }),
+            window_state: EguiEditorState::from_size(LogicalSize::new(980.0, 700.0), 1.0),
+            editor_state: Arc::new(Mutex::new(EditorState::new(shared.clone()))),
+            shared,
+            // Pasta desta DLL (onde o ffmpeg.exe fica), NÃO a pasta do exe do host.
             plugin_dir: updater::dll_path()
                 .and_then(|p| p.parent().map(|p| p.to_path_buf()))
                 .unwrap_or_default(),
+            sampler: Sampler::new(),
+            local_bank: None,
+            local_version: u64::MAX,
+            sample_rate: 48_000.0,
+        }
+    }
+}
+
+impl Mp4ToTimeline {
+    /// Pega o banco novo se a GUI/loader publicou um. Nunca espera.
+    fn sync_bank(&mut self) {
+        let v = self.shared.bank_version();
+        if v == self.local_version {
+            return;
+        }
+        if let Some(new) = self.shared.try_bank() {
+            let same_samples = match (&self.local_bank, &new) {
+                (Some(a), Some(b)) => Arc::ptr_eq(&a.samples, &b.samples),
+                _ => false,
+            };
+            if !same_samples {
+                self.sampler.kill_all();
+            }
+            self.local_bank = new;
+            self.local_version = v;
         }
     }
 }
@@ -75,14 +119,14 @@ impl Plugin for Mp4ToTimeline {
     const EMAIL: &'static str = "";
     const VERSION: &'static str = env!("CARGO_PKG_VERSION");
 
-    // Stereo output only (silent): hosts like FL Studio ignore plugins that expose no audio ports.
+    // Instrumento: sem entrada de áudio, saída estéreo, entrada MIDI.
     const AUDIO_IO_LAYOUTS: &'static [AudioIOLayout] = &[AudioIOLayout {
         main_input_channels: None,
         main_output_channels: std::num::NonZeroU32::new(2),
         ..AudioIOLayout::const_default()
     }];
 
-    const MIDI_INPUT: MidiConfig = MidiConfig::None;
+    const MIDI_INPUT: MidiConfig = MidiConfig::Basic;
 
     type SysExMessage = ();
     type BackgroundTask = ();
@@ -102,36 +146,102 @@ impl Plugin for Mp4ToTimeline {
             EguiNiceSettings::default().with_tile("MP4 to Timeline"),
             Mp4Gui {
                 state: self.editor_state.clone(),
+                shared: self.shared.clone(),
                 plugin_dir: self.plugin_dir.clone(),
                 _gui_ctx: None,
             },
         )
     }
 
+    fn activate(
+        &mut self,
+        _audio_io_layout: &AudioIOLayout,
+        buffer_config: &BufferConfig,
+        _context: &mut impl ActivateContext<Self>,
+    ) -> bool {
+        self.sample_rate = buffer_config.sample_rate;
+        // O host acabou de restaurar o projeto: copia os ajustes e reabre o WAV.
+        self.shared.load_from_persist();
+        loader::spawn_restore(self.shared.clone());
+        true
+    }
+
+    fn reset(&mut self) {
+        self.sampler.kill_all();
+    }
+
     fn process(
         &mut self,
         buffer: &mut Buffer,
         _aux: &mut AuxiliaryBuffers,
-        _context: &mut impl ProcessContext<Self>,
+        context: &mut impl ProcessContext<Self>,
     ) -> ProcessStatus {
-        for ch in buffer.as_slice() {
+        if let Some(tempo) = context.transport().tempo {
+            self.shared.set_host_bpm(tempo);
+        }
+        self.sync_bank();
+
+        let frames = buffer.samples();
+        let out = buffer.as_slice();
+        if out.len() < 2 {
+            return ProcessStatus::Normal;
+        }
+        for ch in out.iter_mut() {
             ch.fill(0.0);
+        }
+
+        let Some(bank) = self.local_bank.as_ref() else {
+            while context.next_event().is_some() {}
+            return ProcessStatus::Normal;
+        };
+        let params = self.shared.voice_params(self.sample_rate);
+        let host_sr = self.sample_rate;
+        let (left, right) = out.split_at_mut(1);
+        let left: &mut [f32] = &mut *left[0];
+        let right: &mut [f32] = &mut *right[0];
+
+        // Pads da interface: entram no começo do bloco, pelo mesmo caminho do MIDI.
+        let sampler = &mut self.sampler;
+        self.shared.drain_pads(|key, down| {
+            if down {
+                sampler.note_on(bank, key, 0.9, host_sr, &params);
+            } else {
+                sampler.note_off(key, &params);
+            }
+        });
+
+        // Notas MIDI com precisão de amostra.
+        let mut pos = 0usize;
+        while let Some(event) = context.next_event() {
+            let at = (event.timing() as usize).min(frames);
+            if at > pos {
+                sampler.render(bank, &mut left[pos..at], &mut right[pos..at]);
+                pos = at;
+            }
+            match event {
+                NoteEvent::NoteOn { key, velocity, .. } => {
+                    if let Some(k) = key.number() {
+                        sampler.note_on(bank, k, velocity, host_sr, &params);
+                    }
+                }
+                NoteEvent::NoteOff { key, .. } => {
+                    if let Some(k) = key.number() {
+                        sampler.note_off(k, &params);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if pos < frames {
+            sampler.render(bank, &mut left[pos..frames], &mut right[pos..frames]);
         }
         ProcessStatus::Normal
     }
 }
 
-impl ClapPlugin for Mp4ToTimeline {
-    const CLAP_ID: &'static str = "com.subsolo.mp4-to-timeline";
-    const CLAP_DESCRIPTION: Option<&'static str> =
-        Some("Drop a local MP4, trim its audio like Edison, drag the cut onto the timeline.");
-    const CLAP_MANUAL_URL: Option<&'static str> = None;
-    const CLAP_SUPPORT_URL: Option<&'static str> = None;
-    const CLAP_FEATURES: &'static [ClapFeature] = &[ClapFeature::Instrument, ClapFeature::Utility, ClapFeature::Stereo];
-}
-
 pub struct Mp4Gui {
     state: Arc<Mutex<EditorState>>,
+    shared: Arc<Shared>,
     plugin_dir: PathBuf,
     _gui_ctx: Option<GuiContext>,
 }
@@ -149,148 +259,29 @@ impl NiceEguiApp for Mp4Gui {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut nice_plug_egui::Frame) {
-        draw_ui(ui, &self.state, &self.plugin_dir);
+        // Vídeo vindo do celular: carrega em segundo plano, sem travar o desenho.
+        if let Some(link) = link() {
+            if let Some(path) = link.take_received().pop() {
+                loader::spawn_load_video(self.shared.clone(), self.plugin_dir.clone(), path);
+            }
+            let ip = phone_link::local_ip().map(|i| i.to_string()).unwrap_or_else(|| "?".into());
+            ui.weak(format!(
+                "Celular: app MP4 to Timeline -> {}:{} | codigo de pareamento {} | {}",
+                ip,
+                link.tcp_port(),
+                link.code(),
+                link.status()
+            ));
+        }
+        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        state.ui(ui, &self.plugin_dir);
     }
 }
-
-fn draw_ui(ui: &mut egui::Ui, shared: &Arc<Mutex<EditorState>>, plugin_dir: &std::path::Path) {
-    // Nunca bloquear o desenho com diálogo ou extração: rodam em thread própria.
-    let shared = shared.clone();
-    let mut state = shared.lock().unwrap_or_else(|p| p.into_inner());
-
-    ui.horizontal(|ui| {
-        if ui.button("Abrir MP4 local...").clicked() {
-            let shared = shared.clone();
-            let dir = plugin_dir.to_path_buf();
-            std::thread::spawn(move || {
-                if let Some(path) = rfd::FileDialog::new()
-                    .add_filter("Video", &["mp4", "mov", "mkv", "m4v"])
-                    .pick_file()
-                {
-                    load_video_in_background(shared, dir, path);
-                }
-            });
-        }
-        ui.label("Arraste o trecho selecionado para a timeline do FL Studio.");
-        // Plano B sem arrasto: abre o Explorer com o WAV selecionado.
-        if ui.button("Mostrar WAV (enviar p/ timeline)").clicked() {
-            if let Some(path) = state.last_export_path.clone() {
-                gui::reveal_in_explorer(&path);
-            }
-        }
-        // Escolha do formato que o atualizador troca: clap, vst3 ou ambos.
-        if ui.button(format!("Atualizar: {}", updater::format_mode())).clicked() {
-            updater::cycle_format();
-        }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.weak(format!("build {} - {}", updater::build_id(), updater::status()));
-        });
-    });
-
-    if let Some(link) = link() {
-        if let Some(path) = link.take_received().pop() {
-            load_video_in_background(shared.clone(), plugin_dir.to_path_buf(), path);
-        }
-        let ip = phone_link::local_ip().map(|i| i.to_string()).unwrap_or_else(|| "?".into());
-        ui.weak(format!(
-            "Celular: app MP4 to Timeline -> {}:{} | codigo de pareamento {} | {}",
-            ip,
-            link.tcp_port(),
-            link.code(),
-            link.status()
-        ));
-        ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
-    }
-
-    ui.separator();
-
-    let area = ui.available_rect_before_wrap();
-    let video_h = area.height() * 0.5;
-    let video_area = egui::Rect::from_min_size(area.min, egui::vec2(area.width(), video_h));
-    let waveform_area = egui::Rect::from_min_max(egui::pos2(area.min.x, video_area.max.y + 4.0), area.max);
-
-    state.draw_video_strip(ui, video_area);
-    let wave_events = state.draw_waveform(ui, waveform_area);
-
-    if wave_events.selection_changed {
-        export_current_selection(&mut state, plugin_dir);
-    }
-
-    if wave_events.export_drag_started {
-        if let Some(export_path) = state.last_export_path.clone() {
-            if let Err(e) = drag_export::begin_file_drag(&export_path) {
-                log::error!("falha ao iniciar o drag nativo para a timeline: {e:#}");
-            }
-        }
-    }
-}
-
-fn export_current_selection(state: &mut EditorState, _plugin_dir: &std::path::Path) {
-    if let Some(selection) = state.selection {
-        if !selection.is_empty() {
-            let cut = trim::apply_trim(&state.samples, state.channels, selection);
-            // Pasta "My projects" do FL Studio: o WAV aparece no navegador do FL.
-            let dir = std::env::var_os("USERPROFILE")
-                .map(|h| {
-                    std::path::PathBuf::from(h)
-                        .join("Documents")
-                        .join("Image-Line")
-                        .join("FL Studio")
-                        .join("Projects")
-                        .join("MP4 to Timeline")
-                })
-                .unwrap_or_else(std::env::temp_dir);
-            let _ = std::fs::create_dir_all(&dir);
-            let stem = state
-                .video_path
-                .as_ref()
-                .and_then(|p| p.file_stem())
-                .map(|s| s.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "audio".into());
-            let export_path = dir.join(format!("{stem} - corte.wav"));
-            if audio_extract::write_trimmed_wav(&export_path, &cut, state.channels, state.sample_rate).is_ok() {
-                state.last_export_path = Some(export_path);
-            }
-        }
-    }
-}
-
-/// Extrai o áudio numa thread própria. Um erro ou pânico aqui não derruba o host.
-fn load_video_in_background(shared: Arc<Mutex<EditorState>>, plugin_dir: PathBuf, video_path: PathBuf) {
-    std::thread::spawn(move || {
-        let ffmpeg = audio_extract::locate_ffmpeg(&plugin_dir);
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            audio_extract::extract_audio(&ffmpeg, &video_path)
-        }));
-        match result {
-            Ok(Ok(extracted)) => {
-                let mut state = shared.lock().unwrap_or_else(|p| p.into_inner());
-                state.peak_cache = None;
-                state.samples = extracted.samples;
-                state.channels = extracted.channels;
-                state.sample_rate = extracted.sample_rate;
-                state.video_path = Some(video_path);
-                state.reset_view_to_full();
-
-                // Selection starts covering the whole audio: drag without
-                // touching the handles to throw everything at the timeline.
-                let total = state.total_frames();
-                state.selection = trim::TrimRange::new(0, total, total).ok();
-                state.last_export_path = None;
-                export_current_selection(&mut state, &plugin_dir);
-            }
-            Ok(Err(e)) => log::error!("falha ao extrair audio do MP4 local: {e:#}"),
-            Err(_) => log::error!("pânico ao extrair audio do MP4 local"),
-        }
-    });
-}
-
 
 impl Vst3Plugin for Mp4ToTimeline {
     // 16 bytes exatos e únicos deste plugin (não mudar depois de publicado).
     const VST3_CLASS_ID: [u8; 16] = *b"MP4ToTimeline001";
-    const VST3_SUBCATEGORIES: &'static [Vst3SubCategory] = &[Vst3SubCategory::Instrument];
+    const VST3_SUBCATEGORIES: &'static [Vst3SubCategory] = &[Vst3SubCategory::Instrument, Vst3SubCategory::Sampler];
 }
 
-nice_export_clap!(Mp4ToTimeline);
 nice_export_vst3!(Mp4ToTimeline);

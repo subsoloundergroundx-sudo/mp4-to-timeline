@@ -1,9 +1,10 @@
 ; Instalador do MP4 to Timeline (Inno Setup 6).
 ; Gerado pelo GitHub Actions (job vst-windows). Os arquivos vêm de dist\MP4ToTimeline.
-; O ffmpeg.exe precisa ficar na mesma pasta do .clap (o plugin o procura ali).
+; Instala só o VST3. O ffmpeg.exe fica dentro do bundle, ao lado da DLL
+; (o plugin procura o ffmpeg na pasta da própria DLL).
 
 #ifndef MyAppVersion
-  #define MyAppVersion "0.1.0"
+  #define MyAppVersion "0.2.0"
 #endif
 
 [Setup]
@@ -12,7 +13,7 @@ AppName=MP4 to Timeline
 AppVersion={#MyAppVersion}
 AppPublisher=subsolo
 AppPublisherURL=https://github.com/subsoloundergroundx-sudo/mp4-to-timeline
-DefaultDirName={commoncf64}\CLAP
+DefaultDirName={commoncf64}\VST3\MP4ToTimeline.vst3
 DisableDirPage=yes
 DisableProgramGroupPage=yes
 DisableReadyPage=yes
@@ -30,9 +31,15 @@ UninstallDisplayName=MP4 to Timeline
 Name: "brazilianportuguese"; MessagesFile: "compiler:Languages\BrazilianPortuguese.isl"
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
+[InstallDelete]
+; Versões antigas instalavam o CLAP; remove para não ficar plugin quebrado no FL.
+Type: files; Name: "{commoncf64}\CLAP\MP4ToTimeline.clap"
+Type: files; Name: "{commoncf64}\CLAP\MP4ToTimeline.clap.old"
+Type: files; Name: "{commoncf64}\CLAP\ffmpeg.exe"
+Type: files; Name: "{commoncf64}\CLAP\README.md"
+Type: files; Name: "{app}\Contents\x86_64-win\MP4ToTimeline.vst3.old"
+
 [Files]
-Source: "..\dist\MP4ToTimeline\MP4ToTimeline.clap"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\dist\MP4ToTimeline\ffmpeg.exe"; DestDir: "{app}"; Flags: ignoreversion
+; Bundle VST3 completo: Contents\x86_64-win\MP4ToTimeline.vst3 + ffmpeg.exe
+Source: "..\dist\MP4ToTimeline\MP4ToTimeline.vst3\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\dist\MP4ToTimeline\README.md"; DestDir: "{app}"; Flags: ignoreversion
-; Plugin VST3 (o FL Studio e outras DAWs que não leem CLAP)
-Source: "..\dist\MP4ToTimeline\MP4ToTimeline.vst3\*"; DestDir: "{commoncf64}\VST3\MP4ToTimeline.vst3"; Flags: ignoreversion recursesubdirs createallsubdirs

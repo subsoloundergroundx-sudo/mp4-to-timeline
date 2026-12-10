@@ -1,0 +1,361 @@
+//! Motor de sampler: cada nota MIDI toca um slice. Sem alocação durante o
+//! `render`, então é seguro de chamar na thread de áudio do host.
+
+use crate::slicer::Slice;
+use std::sync::Arc;
+
+/// Nota MIDI do primeiro slice (36 = C3 no FL Studio, onde 60 = C5).
+pub const BASE_NOTE: u8 = 36;
+pub const MAX_VOICES: usize = 32;
+
+const FADE_IN_FRAMES: f32 = 48.0;
+const END_FADE_FRAMES: f32 = 96.0;
+const CHOKE_FRAMES: f32 = 64.0;
+
+/// Áudio carregado + slices. Imutável: para editar, cria-se outro `SampleBank`
+/// (barato: os samples ficam num `Arc`).
+#[derive(Clone)]
+pub struct SampleBank {
+    pub samples: Arc<Vec<f32>>, // intercalado
+    pub channels: usize,
+    pub sample_rate: u32,
+    pub slices: Vec<Slice>,
+}
+
+impl SampleBank {
+    pub fn total_frames(&self) -> usize {
+        self.samples.len() / self.channels.max(1)
+    }
+}
+
+/// Nome da nota no padrão do FL (60 = C5).
+pub fn note_name(note: u8) -> String {
+    const NAMES: [&str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+    format!("{}{}", NAMES[(note % 12) as usize], note / 12)
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct VoiceParams {
+    /// Ganho linear já com dB convertido.
+    pub gain: f32,
+    /// Razão de reprodução extra (sincronia de BPM × transposição).
+    pub rate_ratio: f64,
+    /// `true`: nota-off corta o slice (com release). `false`: toca o slice inteiro.
+    pub gate: bool,
+    pub release_frames: f32,
+}
+
+impl Default for VoiceParams {
+    fn default() -> Self {
+        Self { gain: 1.0, rate_ratio: 1.0, gate: false, release_frames: 480.0 }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Voice {
+    active: bool,
+    key: u8,
+    end: usize,
+    pos: f64,
+    rate: f64,
+    gain: f32,
+    age: f32,
+    releasing: bool,
+    rel_len: f32,
+    rel_pos: f32,
+    serial: u64,
+}
+
+impl Voice {
+    const IDLE: Voice = Voice {
+        active: false,
+        key: 0,
+        end: 0,
+        pos: 0.0,
+        rate: 1.0,
+        gain: 0.0,
+        age: 0.0,
+        releasing: false,
+        rel_len: 0.0,
+        rel_pos: 0.0,
+        serial: 0,
+    };
+
+    fn start_release(&mut self, frames: f32) {
+        if !self.releasing {
+            self.releasing = true;
+            self.rel_len = frames.max(1.0);
+            self.rel_pos = 0.0;
+        }
+    }
+}
+
+pub struct Sampler {
+    voices: [Voice; MAX_VOICES],
+    serial: u64,
+}
+
+impl Default for Sampler {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Sampler {
+    pub fn new() -> Self {
+        Self { voices: [Voice::IDLE; MAX_VOICES], serial: 0 }
+    }
+
+    pub fn kill_all(&mut self) {
+        for v in self.voices.iter_mut() {
+            v.active = false;
+        }
+    }
+
+    pub fn active_voices(&self) -> usize {
+        self.voices.iter().filter(|v| v.active).count()
+    }
+
+    /// Dispara o slice ligado à nota `key`. Notas fora do mapa são ignoradas.
+    pub fn note_on(&mut self, bank: &SampleBank, key: u8, velocity: f32, host_sr: f32, p: &VoiceParams) {
+        let Some(idx) = key.checked_sub(BASE_NOTE) else { return };
+        let Some(slice) = bank.slices.get(idx as usize) else { return };
+        if slice.is_empty() || host_sr <= 0.0 {
+            return;
+        }
+        // Mesmo pad de novo: corta o anterior rapidinho (como pad de bateria).
+        for v in self.voices.iter_mut().filter(|v| v.active && v.key == key) {
+            v.start_release(CHOKE_FRAMES);
+        }
+        let slot = self
+            .voices
+            .iter()
+            .position(|v| !v.active)
+            .or_else(|| self.voices.iter().enumerate().min_by_key(|(_, v)| v.serial).map(|(i, _)| i))
+            .unwrap_or(0);
+        self.serial += 1;
+        self.voices[slot] = Voice {
+            active: true,
+            key,
+            end: slice.end,
+            pos: slice.start as f64,
+            rate: (bank.sample_rate as f64 / host_sr as f64 * p.rate_ratio).max(0.01),
+            gain: p.gain * velocity.clamp(0.0, 1.0),
+            age: 0.0,
+            releasing: false,
+            rel_len: 0.0,
+            rel_pos: 0.0,
+            serial: self.serial,
+        };
+    }
+
+    /// Solta a nota. No modo "slice inteiro" (`gate = false`) é ignorado.
+    pub fn note_off(&mut self, key: u8, p: &VoiceParams) {
+        if !p.gate {
+            return;
+        }
+        for v in self.voices.iter_mut().filter(|v| v.active && v.key == key) {
+            v.start_release(p.release_frames);
+        }
+    }
+
+    /// Soma as vozes ativas em `out_l`/`out_r` (não zera antes).
+    pub fn render(&mut self, bank: &SampleBank, out_l: &mut [f32], out_r: &mut [f32]) {
+        let ch = bank.channels.max(1);
+        let total = bank.total_frames();
+        let data = &bank.samples;
+        let n = out_l.len().min(out_r.len());
+        for v in self.voices.iter_mut().filter(|v| v.active) {
+            let end = v.end.min(total);
+            for i in 0..n {
+                if v.pos < 0.0 || v.pos >= end as f64 {
+                    v.active = false;
+                    break;
+                }
+                let p0 = v.pos as usize;
+                let frac = (v.pos - p0 as f64) as f32;
+                let p1 = (p0 + 1).min(total - 1);
+                let fetch = |frame: usize, c: usize| data[frame * ch + c.min(ch - 1)];
+                let l = fetch(p0, 0) * (1.0 - frac) + fetch(p1, 0) * frac;
+                let r = if ch > 1 {
+                    fetch(p0, 1) * (1.0 - frac) + fetch(p1, 1) * frac
+                } else {
+                    l
+                };
+
+                let fade_in = (v.age / FADE_IN_FRAMES).min(1.0);
+                let remaining = ((end as f64 - v.pos) / v.rate) as f32;
+                let end_fade = (remaining / END_FADE_FRAMES).min(1.0);
+                let mut g = v.gain * fade_in * end_fade;
+                if v.releasing {
+                    g *= 1.0 - v.rel_pos / v.rel_len;
+                    v.rel_pos += 1.0;
+                    if v.rel_pos >= v.rel_len {
+                        v.active = false;
+                    }
+                }
+                out_l[i] += l * g;
+                out_r[i] += r * g;
+                v.pos += v.rate;
+                v.age += 1.0;
+                if !v.active {
+                    break;
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bank_const(frames: usize, slices: Vec<Slice>) -> SampleBank {
+        SampleBank { samples: Arc::new(vec![1.0; frames]), channels: 1, sample_rate: 48_000, slices }
+    }
+
+    fn run(s: &mut Sampler, b: &SampleBank, frames: usize) -> (Vec<f32>, Vec<f32>) {
+        let mut l = vec![0.0; frames];
+        let mut r = vec![0.0; frames];
+        s.render(b, &mut l, &mut r);
+        (l, r)
+    }
+
+    #[test]
+    fn note_names_follow_fl_convention() {
+        assert_eq!(note_name(60), "C5");
+        assert_eq!(note_name(36), "C3");
+        assert_eq!(note_name(49), "C#4");
+    }
+
+    #[test]
+    fn plays_exactly_the_slice_then_silence() {
+        let b = bank_const(5000, vec![Slice { start: 100, end: 1000 }, Slice { start: 1000, end: 5000 }]);
+        let mut s = Sampler::new();
+        s.note_on(&b, BASE_NOTE, 1.0, 48_000.0, &VoiceParams::default());
+        let (l, r) = run(&mut s, &b, 2000);
+        assert!((l[450] - 1.0).abs() < 1e-4, "meio do slice deveria ser 1.0, veio {}", l[450]);
+        assert_eq!(l[450], r[450]); // mono vai para os dois lados
+        assert!(l[0] < 0.1, "fade-in tira o clique do começo");
+        assert!(l[899] < 0.1, "fade-out tira o clique do fim");
+        assert!(l[900..].iter().all(|&x| x == 0.0), "depois do slice é silêncio");
+        assert_eq!(s.active_voices(), 0);
+    }
+
+    #[test]
+    fn second_note_plays_the_second_slice() {
+        // slice 0 = 0.25, slice 1 = 0.75
+        let mut data = vec![0.25f32; 1000];
+        data.extend(vec![0.75f32; 1000]);
+        let b = SampleBank {
+            samples: Arc::new(data),
+            channels: 1,
+            sample_rate: 48_000,
+            slices: vec![Slice { start: 0, end: 1000 }, Slice { start: 1000, end: 2000 }],
+        };
+        let mut s = Sampler::new();
+        s.note_on(&b, BASE_NOTE + 1, 1.0, 48_000.0, &VoiceParams::default());
+        let (l, _) = run(&mut s, &b, 600);
+        assert!((l[300] - 0.75).abs() < 1e-4);
+    }
+
+    #[test]
+    fn rate_two_plays_twice_as_fast() {
+        let b = bank_const(2000, vec![Slice { start: 0, end: 1000 }]);
+        let mut s = Sampler::new();
+        let p = VoiceParams { rate_ratio: 2.0, ..VoiceParams::default() };
+        s.note_on(&b, BASE_NOTE, 1.0, 48_000.0, &p);
+        let (l, _) = run(&mut s, &b, 1000);
+        assert!(l[200] > 0.9);
+        assert!(l[510..].iter().all(|&x| x == 0.0), "terminou em ~500 frames");
+    }
+
+    #[test]
+    fn resamples_when_host_rate_differs() {
+        // amostra a 24 kHz tocada num host de 48 kHz => 2x mais frames de saída
+        let b = SampleBank { sample_rate: 24_000, ..bank_const(2000, vec![Slice { start: 0, end: 1000 }]) };
+        let mut s = Sampler::new();
+        s.note_on(&b, BASE_NOTE, 1.0, 48_000.0, &VoiceParams::default());
+        let (l, _) = run(&mut s, &b, 3000);
+        assert!(l[1900] > 0.9);
+        assert!(l[2010..].iter().all(|&x| x == 0.0));
+    }
+
+    #[test]
+    fn gate_mode_releases_on_note_off() {
+        let b = bank_const(48_000, vec![Slice { start: 0, end: 48_000 }]);
+        let mut s = Sampler::new();
+        let p = VoiceParams { gate: true, release_frames: 100.0, ..VoiceParams::default() };
+        s.note_on(&b, BASE_NOTE, 1.0, 48_000.0, &p);
+        run(&mut s, &b, 1000);
+        s.note_off(BASE_NOTE, &p);
+        let (l, _) = run(&mut s, &b, 300);
+        assert!(l[0] > 0.9 && l[50] < 0.6 && l[50] > 0.4, "release linear");
+        assert!(l[150..].iter().all(|&x| x == 0.0));
+        assert_eq!(s.active_voices(), 0);
+    }
+
+    #[test]
+    fn one_shot_ignores_note_off() {
+        let b = bank_const(48_000, vec![Slice { start: 0, end: 48_000 }]);
+        let mut s = Sampler::new();
+        let p = VoiceParams { gate: false, ..VoiceParams::default() };
+        s.note_on(&b, BASE_NOTE, 1.0, 48_000.0, &p);
+        run(&mut s, &b, 500);
+        s.note_off(BASE_NOTE, &p);
+        let (l, _) = run(&mut s, &b, 500);
+        assert!(l.iter().all(|&x| x > 0.9));
+    }
+
+    #[test]
+    fn retrigger_chokes_the_previous_voice() {
+        let b = bank_const(48_000, vec![Slice { start: 0, end: 48_000 }]);
+        let mut s = Sampler::new();
+        let p = VoiceParams::default();
+        s.note_on(&b, BASE_NOTE, 1.0, 48_000.0, &p);
+        run(&mut s, &b, 200);
+        s.note_on(&b, BASE_NOTE, 1.0, 48_000.0, &p);
+        assert_eq!(s.active_voices(), 2);
+        run(&mut s, &b, 200);
+        assert_eq!(s.active_voices(), 1, "a voz antiga terminou o fade e saiu");
+    }
+
+    #[test]
+    fn notes_outside_the_map_do_nothing() {
+        let b = bank_const(1000, vec![Slice { start: 0, end: 1000 }]);
+        let mut s = Sampler::new();
+        s.note_on(&b, BASE_NOTE - 1, 1.0, 48_000.0, &VoiceParams::default());
+        s.note_on(&b, BASE_NOTE + 1, 1.0, 48_000.0, &VoiceParams::default());
+        assert_eq!(s.active_voices(), 0);
+    }
+
+    #[test]
+    fn stereo_channels_stay_separate() {
+        let mut data = Vec::new();
+        for _ in 0..1000 {
+            data.push(0.2);
+            data.push(0.6);
+        }
+        let b = SampleBank {
+            samples: Arc::new(data),
+            channels: 2,
+            sample_rate: 48_000,
+            slices: vec![Slice { start: 0, end: 1000 }],
+        };
+        let mut s = Sampler::new();
+        s.note_on(&b, BASE_NOTE, 1.0, 48_000.0, &VoiceParams::default());
+        let (l, r) = run(&mut s, &b, 500);
+        assert!((l[250] - 0.2).abs() < 1e-4 && (r[250] - 0.6).abs() < 1e-4);
+    }
+
+    #[test]
+    fn voice_stealing_never_exceeds_the_limit() {
+        let slices: Vec<Slice> = (0..64).map(|i| Slice { start: i * 100, end: i * 100 + 100 }).collect();
+        let b = bank_const(6400, slices);
+        let mut s = Sampler::new();
+        for k in 0..64u8 {
+            s.note_on(&b, BASE_NOTE + k, 1.0, 48_000.0, &VoiceParams::default());
+        }
+        assert!(s.active_voices() <= MAX_VOICES);
+    }
+}

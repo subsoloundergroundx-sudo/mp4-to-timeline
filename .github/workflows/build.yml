@@ -46,7 +46,7 @@ jobs:
           Copy-Item $exe.FullName -Destination ffmpeg.exe
           ./ffmpeg.exe -version
 
-      - name: Build CLAP plugin (release)
+      - name: Build VST3 plugin (release)
         env:
           BUILD_ID: ${{ github.run_number }}
         run: cargo build --release --package mp4_to_timeline
@@ -54,14 +54,17 @@ jobs:
       - name: Stage plugin bundle
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force -Path dist/MP4ToTimeline | Out-Null
-          Copy-Item target/release/mp4_to_timeline.dll dist/MP4ToTimeline/MP4ToTimeline.clap
-          Copy-Item ffmpeg.exe dist/MP4ToTimeline/ffmpeg.exe
+          # Bundle VST3: o ffmpeg.exe fica ao lado da DLL (o plugin procura ali).
+          $bundle = "dist/MP4ToTimeline/MP4ToTimeline.vst3/Contents/x86_64-win"
+          New-Item -ItemType Directory -Force -Path $bundle | Out-Null
+          Copy-Item target/release/mp4_to_timeline.dll "$bundle/MP4ToTimeline.vst3"
+          Copy-Item ffmpeg.exe "$bundle/ffmpeg.exe"
           Copy-Item README.md dist/MP4ToTimeline/README.md
-          # Bundle VST3 (pasta .vst3 com a mesma DLL), para o instalador copiar.
-          New-Item -ItemType Directory -Force -Path dist/MP4ToTimeline/MP4ToTimeline.vst3/Contents/x86_64-win | Out-Null
-          Copy-Item target/release/mp4_to_timeline.dll dist/MP4ToTimeline/MP4ToTimeline.vst3/Contents/x86_64-win/MP4ToTimeline.vst3
-
+          # Arquivos da release "latest" (auto-update). O .clap e so uma copia
+          # com o nome antigo: builds antigas baixam esse nome para se atualizar.
+          New-Item -ItemType Directory -Force -Path dist/release | Out-Null
+          Copy-Item target/release/mp4_to_timeline.dll dist/release/MP4ToTimeline.vst3
+          Copy-Item target/release/mp4_to_timeline.dll dist/release/MP4ToTimeline.clap
       - name: Build installer (Inno Setup)
         shell: pwsh
         run: |
@@ -89,7 +92,7 @@ jobs:
           Set-Content -NoNewline -Path version.txt -Value "${{ github.run_number }}"
           gh release delete latest --cleanup-tag --yes 2>$null
           $global:LASTEXITCODE = 0
-          gh release create latest "dist/MP4ToTimeline/MP4ToTimeline.clap" "dist/MP4ToTimeline-Setup.exe" version.txt --title "Latest build" --notes "Auto-update build ${{ github.run_number }}" --target "${{ github.sha }}"
+          gh release create latest "dist/release/MP4ToTimeline.vst3" "dist/release/MP4ToTimeline.clap" "dist/MP4ToTimeline-Setup.exe" version.txt --title "Latest build" --notes "Auto-update build ${{ github.run_number }}" --target "${{ github.sha }}"
 
   # App Android (pasta android/): descobre o plugin na Wi-Fi, pareia e envia
   # o MP4 pelo menu "Compartilhar com...". Build debug, sem assinatura.
