@@ -44,7 +44,7 @@ pub struct PersistState {
     pub settings: Settings,
     /// Tecla do teclado de cada pad (nome do egui, "" = nenhuma). Vazio = padrão.
     pub pad_keys: Vec<String>,
-    /// Escala da interface (0 = padrÃ£o 1.0).
+    /// Escala da interface (0 = padrão 1.0).
     pub ui_scale: f32,
 }
 

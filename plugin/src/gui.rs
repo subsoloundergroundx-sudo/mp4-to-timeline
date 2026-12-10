@@ -1,8 +1,8 @@
 //! Interface do sampler: waveform com marcadores, pads 4x4, BPM e ajustes.
 //!
-//! O plugin NÃƒO toca Ã¡udio por conta prÃ³pria: pads e cliques na waveform
-//! viram pedidos para a thread de Ã¡udio (`Shared::pad_press`), que renderiza
-//! pelo mesmo caminho das notas MIDI â€” o som sai pelo mixer do FL Studio.
+//! O plugin NÃO toca áudio por conta própria: pads e cliques na waveform
+//! viram pedidos para a thread de áudio (`Shared::pad_press`), que renderiza
+//! pelo mesmo caminho das notas MIDI — o som sai pelo mixer do FL Studio.
 
 use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, Ui, Vec2};
 use mp4_to_timeline_core::sampler::{note_name, SampleBank, BASE_NOTE};
@@ -27,7 +27,7 @@ enum SliceMode {
     Even,
 }
 
-/// (rÃ³tulo, batidas por slice)
+/// (rótulo, batidas por slice)
 const GRID_DIVS: [(&str, f64); 5] = [
     ("1 compasso", 4.0),
     ("1/2 compasso", 2.0),
@@ -155,7 +155,7 @@ impl EditorState {
                         ui.set_width(wave_w);
                         let (rect, _) = ui.allocate_exact_size(Vec2::new(wave_w - 16.0, 210.0), Sense::hover());
                         self.draw_waveform(ui, rect);
-                        ui.weak("Duplo clique: novo marcador | botÃ£o direito no marcador: apagar | roda: zoom | Shift+roda: mover");
+                        ui.weak("Duplo clique: novo marcador | botão direito no marcador: apagar | roda: zoom | Shift+roda: mover");
                     });
                     ui.add_space(4.0);
                     ui.group(|ui| {
@@ -193,7 +193,7 @@ impl EditorState {
                 }
             }
             let status = self.shared.status();
-            if status.starts_with("Erro") || status.starts_with("NÃ£o") {
+            if status.starts_with("Erro") || status.starts_with("Não") {
                 ui.colored_label(Color32::from_rgb(255, 120, 100), status);
             } else {
                 ui.label(status);
@@ -203,7 +203,7 @@ impl EditorState {
                 let mut scale = self.shared.ui_scale();
                 if ui
                     .add(egui::DragValue::new(&mut scale).range(0.6..=2.5).speed(0.01).fixed_decimals(2).prefix("Escala x"))
-                    .on_hover_text("Tamanho da interface (DPI). Arraste ou dÃª duplo clique e digite.")
+                    .on_hover_text("Tamanho da interface (DPI). Arraste ou dê duplo clique e digite.")
                     .changed()
                 {
                     self.shared.set_ui_scale(scale);
@@ -287,7 +287,7 @@ impl EditorState {
                 self.reset_view();
             }
             let n = self.bank.as_ref().map(|b| b.slices.len()).unwrap_or(0);
-            ui.weak(format!("{n} slices (mÃ¡x. {MAX_SLICES})"));
+            ui.weak(format!("{n} slices (máx. {MAX_SLICES})"));
         });
     }
 
@@ -308,7 +308,7 @@ impl EditorState {
                     self.shared.set_status("Defina o BPM da amostra (Detectar ou digitar) para fatiar pela grade.");
                     return;
                 };
-                // A grade comeÃ§a no primeiro ataque, nÃ£o no silÃªncio inicial.
+                // A grade começa no primeiro ataque, não no silêncio inicial.
                 let first = slicer::transient_markers(&bank.samples, ch, bank.sample_rate, 0.8, 40.0)
                     .get(1)
                     .copied()
@@ -319,7 +319,7 @@ impl EditorState {
         let count = markers.len();
         self.shared.apply_markers(&markers);
         self.shared.set_status(if count >= MAX_SLICES {
-            format!("Fatiado em {MAX_SLICES} slices (limite). Use uma divisÃ£o maior ou diminua a sensibilidade.")
+            format!("Fatiado em {MAX_SLICES} slices (limite). Use uma divisão maior ou diminua a sensibilidade.")
         } else {
             format!("Fatiado em {count} slices.")
         });
@@ -334,7 +334,7 @@ impl EditorState {
             painter.text(
                 rect.center(),
                 Align2::CENTER_CENTER,
-                "Abra um MP4 (botÃ£o acima) ou envie do celular",
+                "Abra um MP4 (botão acima) ou envie do celular",
                 FontId::proportional(14.0),
                 Color32::from_gray(140),
             );
@@ -417,7 +417,7 @@ impl EditorState {
             );
         }
 
-        // ---- interaÃ§Ã£o: base (tocar/duplo clique) ----
+        // ---- interação: base (tocar/duplo clique) ----
         let base = ui.interact(rect, ui.make_persistent_id("wave_base"), Sense::click_and_drag());
 
         // ---- marcadores (por cima da base) ----
@@ -437,7 +437,7 @@ impl EditorState {
                 Color32::from_rgb(255, 205, 130),
             );
             if i == 0 {
-                continue; // o primeiro marcador Ã© sempre o frame 0
+                continue; // o primeiro marcador é sempre o frame 0
             }
             let hit = Rect::from_center_size(Pos2::new(x, rect.center().y), Vec2::new(12.0, rect.height()));
             let resp = ui.interact(hit, ui.make_persistent_id(("marker", i)), Sense::click_and_drag());
@@ -469,7 +469,7 @@ impl EditorState {
             }
         }
 
-        // ---- tocar o slice enquanto o botÃ£o estÃ¡ apertado (sai pelo FL) ----
+        // ---- tocar o slice enquanto o botão está apertado (sai pelo FL) ----
         let down = base.is_pointer_button_down_on() && !marker_hot;
         if down && self.wave_audition.is_none() {
             if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
@@ -665,14 +665,14 @@ impl EditorState {
             }
         }
         ui.add_space(4.0);
-        ui.weak(format!("Cada slice Ã© uma nota MIDI, a partir de {} ({}).", note_name(BASE_NOTE), BASE_NOTE));
+        ui.weak(format!("Cada slice é uma nota MIDI, a partir de {} ({}).", note_name(BASE_NOTE), BASE_NOTE));
         ui.weak("Desenhe as notas no piano roll do FL para montar o beat.");
-        ui.weak("O Ã¡udio sai pela saÃ­da do plugin no mixer do FL.");
+        ui.weak("O áudio sai pela saída do plugin no mixer do FL.");
     }
 }
 
-/// Um pico (valor absoluto mÃ¡ximo) por coluna, com amostragem em passos para
-/// janelas enormes nÃ£o travarem a interface.
+/// Um pico (valor absoluto máximo) por coluna, com amostragem em passos para
+/// janelas enormes não travarem a interface.
 fn column_peaks(samples: &[f32], ch: usize, f_start: usize, f_len: usize, cols: usize, total: usize) -> Vec<f32> {
     let mut out = vec![0.0f32; cols];
     if cols == 0 || f_len == 0 {
