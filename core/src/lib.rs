@@ -6,7 +6,9 @@
 
 pub mod audio_extract;
 pub mod bpm;
+pub mod dsp;
 pub mod phone_link;
 pub mod sampler;
 pub mod slicer;
+pub mod stretch;
 pub mod trim;

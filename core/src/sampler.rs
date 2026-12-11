@@ -1,6 +1,7 @@
 //! Motor de sampler: cada nota MIDI toca um slice. Sem alocação durante o
 //! `render`, então é seguro de chamar na thread de áudio do host.
 
+use crate::dsp::{Eq3Coefs, Eq3State, PadParams};
 use crate::slicer::Slice;
 use std::sync::Arc;
 
@@ -64,10 +65,29 @@ struct Voice {
     rel_len: f32,
     rel_pos: f32,
     serial: u64,
+    // --- ajustes do pad, fixados no note_on ---
+    pan_l: f32,
+    pan_r: f32,
+    attack: f32,
+    end_len: f32,
+    gate_rel: f32, // 0 = usa o release global
+    eq_on: bool,
+    eq: Eq3Coefs,
+    eq_l: Eq3State,
+    eq_r: Eq3State,
 }
 
 impl Voice {
     const IDLE: Voice = Voice {
+        pan_l: 1.0,
+        pan_r: 1.0,
+        attack: FADE_IN_FRAMES,
+        end_len: END_FADE_FRAMES,
+        gate_rel: 0.0,
+        eq_on: false,
+        eq: Eq3Coefs::PASS,
+        eq_l: Eq3State::ZERO,
+        eq_r: Eq3State::ZERO,
         active: false,
         key: 0,
         end: 0,
@@ -116,8 +136,21 @@ impl Sampler {
         self.voices.iter().filter(|v| v.active).count()
     }
 
-    /// Dispara o slice ligado à nota `key`. Notas fora do mapa são ignoradas.
+    /// Dispara o slice ligado à nota `key` com os ajustes padrão do pad.
     pub fn note_on(&mut self, bank: &SampleBank, key: u8, velocity: f32, host_sr: f32, p: &VoiceParams) {
+        self.note_on_pad(bank, key, velocity, host_sr, p, &PadParams::default());
+    }
+
+    /// Dispara o slice ligado à nota `key`. Notas fora do mapa são ignoradas.
+    pub fn note_on_pad(
+        &mut self,
+        bank: &SampleBank,
+        key: u8,
+        velocity: f32,
+        host_sr: f32,
+        p: &VoiceParams,
+        pad: &PadParams,
+    ) {
         let Some(idx) = key.checked_sub(BASE_NOTE) else { return };
         let Some(slice) = bank.slices.get(idx as usize) else { return };
         if slice.is_empty() || host_sr <= 0.0 {
@@ -134,18 +167,35 @@ impl Sampler {
             .or_else(|| self.voices.iter().enumerate().min_by_key(|(_, v)| v.serial).map(|(i, _)| i))
             .unwrap_or(0);
         self.serial += 1;
+        let rate = (bank.sample_rate as f64 / host_sr as f64 * p.rate_ratio * 2f64.powf(pad.pitch_st as f64 / 12.0)).max(0.01);
+        let pan = pad.pan.clamp(-1.0, 1.0);
+        let attack = if pad.attack_ms > 0.0 { (pad.attack_ms * 0.001 * host_sr).max(1.0) } else { FADE_IN_FRAMES };
+        let pad_rel = if pad.release_ms > 0.0 { (pad.release_ms * 0.001 * host_sr).max(1.0) } else { 0.0 };
+        // O fade do fim nunca passa de metade do slice (senão ele nunca chega ao volume cheio).
+        let out_frames = (slice.end - slice.start) as f32 / rate as f32;
+        let end_len = if pad_rel > 0.0 { pad_rel } else { END_FADE_FRAMES }.min(out_frames * 0.5).max(1.0);
+        let eq_on = pad.eq_active();
         self.voices[slot] = Voice {
             active: true,
             key,
             end: slice.end,
             pos: slice.start as f64,
-            rate: (bank.sample_rate as f64 / host_sr as f64 * p.rate_ratio).max(0.01),
-            gain: p.gain * velocity.clamp(0.0, 1.0),
+            rate,
+            gain: p.gain * 10f32.powf(pad.gain_db / 20.0) * velocity.clamp(0.0, 1.0),
             age: 0.0,
             releasing: false,
             rel_len: 0.0,
             rel_pos: 0.0,
             serial: self.serial,
+            pan_l: (1.0 - pan).min(1.0),
+            pan_r: (1.0 + pan).min(1.0),
+            attack,
+            end_len,
+            gate_rel: pad_rel,
+            eq_on,
+            eq: if eq_on { Eq3Coefs::new(host_sr, pad) } else { Eq3Coefs::PASS },
+            eq_l: Eq3State::ZERO,
+            eq_r: Eq3State::ZERO,
         };
     }
 
@@ -155,7 +205,7 @@ impl Sampler {
             return;
         }
         for v in self.voices.iter_mut().filter(|v| v.active && v.key == key) {
-            v.start_release(p.release_frames);
+            v.start_release(if v.gate_rel > 0.0 { v.gate_rel } else { p.release_frames });
         }
     }
 
@@ -176,16 +226,20 @@ impl Sampler {
                 let frac = (v.pos - p0 as f64) as f32;
                 let p1 = (p0 + 1).min(total - 1);
                 let fetch = |frame: usize, c: usize| data[frame * ch + c.min(ch - 1)];
-                let l = fetch(p0, 0) * (1.0 - frac) + fetch(p1, 0) * frac;
-                let r = if ch > 1 {
+                let mut l = fetch(p0, 0) * (1.0 - frac) + fetch(p1, 0) * frac;
+                let mut r = if ch > 1 {
                     fetch(p0, 1) * (1.0 - frac) + fetch(p1, 1) * frac
                 } else {
                     l
                 };
+                if v.eq_on {
+                    l = v.eq_l.process(&v.eq, l);
+                    r = v.eq_r.process(&v.eq, r);
+                }
 
-                let fade_in = (v.age / FADE_IN_FRAMES).min(1.0);
+                let fade_in = (v.age / v.attack).min(1.0);
                 let remaining = ((end as f64 - v.pos) / v.rate) as f32;
-                let end_fade = (remaining / END_FADE_FRAMES).min(1.0);
+                let end_fade = (remaining / v.end_len).min(1.0);
                 let mut g = v.gain * fade_in * end_fade;
                 if v.releasing {
                     g *= 1.0 - v.rel_pos / v.rel_len;
@@ -194,8 +248,8 @@ impl Sampler {
                         v.active = false;
                     }
                 }
-                out_l[i] += l * g;
-                out_r[i] += r * g;
+                out_l[i] += l * g * v.pan_l;
+                out_r[i] += r * g * v.pan_r;
                 v.pos += v.rate;
                 v.age += 1.0;
                 if !v.active {
@@ -346,6 +400,68 @@ mod tests {
         s.note_on(&b, BASE_NOTE, 1.0, 48_000.0, &VoiceParams::default());
         let (l, r) = run(&mut s, &b, 500);
         assert!((l[250] - 0.2).abs() < 1e-4 && (r[250] - 0.6).abs() < 1e-4);
+    }
+
+    #[test]
+    fn pad_gain_pan_and_pitch_shape_the_voice() {
+        let b = bank_const(4000, vec![Slice { start: 0, end: 2000 }]);
+        let vp = VoiceParams::default();
+
+        let mut s = Sampler::new();
+        s.note_on_pad(&b, BASE_NOTE, 1.0, 48_000.0, &vp, &PadParams { gain_db: -6.0206, ..PadParams::default() });
+        let (l, _) = run(&mut s, &b, 1000);
+        assert!((l[500] - 0.5).abs() < 0.01, "-6 dB = metade, veio {}", l[500]);
+
+        let mut s = Sampler::new();
+        s.note_on_pad(&b, BASE_NOTE, 1.0, 48_000.0, &vp, &PadParams { pan: 1.0, ..PadParams::default() });
+        let (l, r) = run(&mut s, &b, 1000);
+        assert!(l[500].abs() < 1e-6 && (r[500] - 1.0).abs() < 1e-4, "pan total à direita");
+
+        let mut s = Sampler::new();
+        s.note_on_pad(&b, BASE_NOTE, 1.0, 48_000.0, &vp, &PadParams { pitch_st: 12.0, ..PadParams::default() });
+        let (l, _) = run(&mut s, &b, 2000);
+        assert!(l[500] > 0.9 && l[1100..].iter().all(|&x| x == 0.0), "+12 st toca em metade do tempo");
+    }
+
+    #[test]
+    fn pad_attack_ramps_up_slowly() {
+        let b = bank_const(48_000, vec![Slice { start: 0, end: 48_000 }]);
+        let mut s = Sampler::new();
+        let pad = PadParams { attack_ms: 10.0, ..PadParams::default() }; // 480 frames
+        s.note_on_pad(&b, BASE_NOTE, 1.0, 48_000.0, &VoiceParams::default(), &pad);
+        let (l, _) = run(&mut s, &b, 1000);
+        assert!((l[240] - 0.5).abs() < 0.02, "meio do attack, veio {}", l[240]);
+        assert!(l[700] > 0.99);
+    }
+
+    #[test]
+    fn pad_release_overrides_the_global_one_in_gate_mode() {
+        let b = bank_const(48_000, vec![Slice { start: 0, end: 48_000 }]);
+        let mut s = Sampler::new();
+        let vp = VoiceParams { gate: true, release_frames: 100.0, ..VoiceParams::default() };
+        let pad = PadParams { release_ms: 10.0, ..PadParams::default() }; // 480 frames
+        s.note_on_pad(&b, BASE_NOTE, 1.0, 48_000.0, &vp, &pad);
+        run(&mut s, &b, 1000);
+        s.note_off(BASE_NOTE, &vp);
+        let (l, _) = run(&mut s, &b, 600);
+        assert!(l[300] > 0.2, "ainda soando com release longo, veio {}", l[300]);
+        assert!(l[500..].iter().all(|&x| x == 0.0));
+    }
+
+    #[test]
+    fn pad_eq_changes_the_sound_and_flat_eq_does_not() {
+        // seno grave de 40 Hz: o shelf de grave deve levantar o nível
+        let data: Vec<f32> = (0..48_000).map(|i| (2.0 * std::f32::consts::PI * 40.0 * i as f32 / 48_000.0).sin() * 0.2).collect();
+        let b = SampleBank { samples: Arc::new(data), channels: 1, sample_rate: 48_000, slices: vec![Slice { start: 0, end: 48_000 }] };
+        let peak = |pad: PadParams| {
+            let mut s = Sampler::new();
+            s.note_on_pad(&b, BASE_NOTE, 1.0, 48_000.0, &VoiceParams::default(), &pad);
+            let (l, _) = run(&mut s, &b, 24_000);
+            l[12_000..].iter().fold(0.0f32, |m, x| m.max(x.abs()))
+        };
+        let flat = peak(PadParams::default());
+        let boosted = peak(PadParams { eq_low_db: 12.0, ..PadParams::default() });
+        assert!(boosted > flat * 3.0, "EQ grave +12 dB: {flat} -> {boosted}");
     }
 
     #[test]

@@ -114,6 +114,16 @@ pub fn sanitize_filename(name: &str) -> String {
     }
 }
 
+/// Extensões que o plugin aceita (o ffmpeg empacotado converte todas).
+pub const MEDIA_EXTS: [&str; 11] = ["mp4", "mov", "mkv", "m4v", "webm", "wav", "mp3", "m4a", "aac", "flac", "ogg"];
+
+/// `true` se o nome termina numa extensão de áudio/vídeo suportada.
+pub fn is_supported_media(name: &str) -> bool {
+    name.rsplit_once('.')
+        .map(|(_, ext)| MEDIA_EXTS.contains(&ext.to_ascii_lowercase().as_str()))
+        .unwrap_or(false)
+}
+
 pub fn local_ip() -> Option<IpAddr> {
     let s = UdpSocket::bind("0.0.0.0:0").ok()?;
     s.connect("8.8.8.8:80").ok()?; // UDP connect sends nothing
@@ -215,6 +225,10 @@ fn handle_conn(inner: Arc<Inner>, mut stream: TcpStream) -> io::Result<()> {
                 }
             };
             let name = sanitize_filename(&url_decode(parts[4]));
+            if !is_supported_media(&name) {
+                reply(&mut stream, "ERR type");
+                return Ok(());
+            }
             fs::create_dir_all(&inner.cfg.inbox_dir)?;
             let ms = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
             let path = inner.cfg.inbox_dir.join(format!("{ms}_{name}"));
@@ -363,6 +377,21 @@ mod tests {
         assert_eq!(fs::read(&got[0]).unwrap(), b"hello");
         assert!(got[0].file_name().unwrap().to_string_lossy().ends_with("meu vídeo.mp4"));
         assert!(link.take_received().is_empty());
+    }
+
+    #[test]
+    fn audio_formats_are_accepted_and_other_files_rejected() {
+        assert!(is_supported_media("loop.WAV") && is_supported_media("a.mp3") && is_supported_media("b.m4a"));
+        assert!(is_supported_media("c.mp4") && !is_supported_media("virus.exe") && !is_supported_media("semextensao"));
+
+        let (link, _dir) = start();
+        let port = link.tcp_port();
+        let token = talk(port, &format!("MP4TT1 PAIR {} P", link.code()), b"")[3..].to_string();
+        for name in ["beat.wav", "musica.mp3", "voz.m4a"] {
+            assert_eq!(talk(port, &format!("MP4TT1 SEND {token} 3 {name}"), b"abc"), "OK", "{name}");
+        }
+        assert_eq!(talk(port, &format!("MP4TT1 SEND {token} 3 virus.exe"), b"abc"), "ERR type");
+        assert_eq!(link.take_received().len(), 3);
     }
 
     #[test]
