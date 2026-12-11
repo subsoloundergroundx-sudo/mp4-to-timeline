@@ -88,6 +88,27 @@ object PhoneLink {
         }
     }
 
+    /** Onda de cada pad: "MP4TT1 PEAKS <token>" -> "OK <pads> <cols> <hex>...". Valores 0..255. */
+    fun peaks(host: String, port: Int, token: String): List<IntArray> {
+        connect(host, port).use { s ->
+            s.soTimeout = 4000
+            val out = s.getOutputStream()
+            out.write("$MAGIC PEAKS $token\n".toByteArray())
+            out.flush()
+            val resp = readLine(s)
+            val p = resp.trim().split(" ")
+            if (p.size < 3 || p[0] != "OK") throw IllegalStateException(resp)
+            val n = p[1].toIntOrNull() ?: 0
+            val cols = p[2].toIntOrNull() ?: 0
+            return (0 until n).map { i ->
+                val hex = p.getOrNull(3 + i).orEmpty()
+                IntArray(cols) { c ->
+                    if (hex.length >= c * 2 + 2) hex.substring(c * 2, c * 2 + 2).toInt(16) else 0
+                }
+            }
+        }
+    }
+
     private fun connect(host: String, port: Int): Socket =
         Socket().apply {
             connect(InetSocketAddress(host, port), 4000)

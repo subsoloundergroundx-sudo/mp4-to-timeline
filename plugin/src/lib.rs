@@ -85,6 +85,14 @@ impl Default for Mp4ToTimeline {
                     sh.pad_release(key);
                 }
             }));
+            // Pedido PEAKS do celular: a onda sai do banco atual (o que a GUI mostra).
+            let sh_peaks = shared.clone();
+            l.set_peaks_provider(std::sync::Arc::new(move || {
+                sh_peaks
+                    .bank()
+                    .map(|b| b.slice_peaks(phone_link::PEAK_COLUMNS))
+                    .unwrap_or_default()
+            }));
         }
         Self {
             params: Arc::new(PluginParams { state: persist }),

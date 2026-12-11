@@ -27,6 +27,43 @@ impl SampleBank {
     pub fn total_frames(&self) -> usize {
         self.samples.len() / self.channels.max(1)
     }
+
+    /// Onda de cada slice para desenhar nos pads do celular: `cols` valores por
+    /// slice, normalizados para 0..=255 (cada slice usa o próprio pico como 255).
+    pub fn slice_peaks(&self, cols: usize) -> Vec<Vec<u8>> {
+        let ch = self.channels.max(1);
+        let total = self.total_frames().max(1);
+        let cols = cols.max(1);
+        self.slices
+            .iter()
+            .map(|sl| {
+                let len = sl.end.saturating_sub(sl.start);
+                let mut peaks: Vec<f32> = (0..cols)
+                    .map(|c| {
+                        let f0 = sl.start + c * len / cols;
+                        let f1 = (sl.start + (c + 1) * len / cols).max(f0 + 1).min(total);
+                        let stride = (f1.saturating_sub(f0) / 256).max(1);
+                        let mut peak = 0.0f32;
+                        let mut f = f0;
+                        while f < f1 {
+                            for k in 0..ch {
+                                if let Some(s) = self.samples.get(f * ch + k) {
+                                    peak = peak.max(s.abs());
+                                }
+                            }
+                            f += stride;
+                        }
+                        peak
+                    })
+                    .collect();
+                let max = peaks.iter().cloned().fold(0.001f32, f32::max);
+                for p in peaks.iter_mut() {
+                    *p = *p / max;
+                }
+                peaks.iter().map(|p| (p.clamp(0.0, 1.0) * 255.0).round() as u8).collect()
+            })
+            .collect()
+    }
 }
 
 /// Nome da nota no padrão do FL (60 = C5).

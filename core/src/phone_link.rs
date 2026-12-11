@@ -25,6 +25,10 @@ pub const DEFAULT_UDP_PORT: u16 = 47654;
 pub const DEFAULT_PAD_PORT: u16 = 47655;
 /// Recebe (pad, ligado?) do celular. Chamado na thread do canal de toques.
 pub type PadHandler = std::sync::Arc<dyn Fn(u8, bool) + Send + Sync>;
+/// Devolve a onda de cada pad (`SampleBank::slice_peaks`) para o celular desenhar.
+pub type PeaksProvider = std::sync::Arc<dyn Fn() -> Vec<Vec<u8>> + Send + Sync>;
+/// Colunas de onda por pad enviadas ao celular.
+pub const PEAK_COLUMNS: usize = 44;
 const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 const MAX_PAIR_FAILS: u32 = 5;
 
@@ -46,6 +50,7 @@ struct Inner {
     tokens: Mutex<Vec<(String, String)>>,
     received: Mutex<Vec<PathBuf>>,
     pad_handler: Mutex<Option<PadHandler>>,
+    peaks_provider: Mutex<Option<PeaksProvider>>,
     status: Mutex<String>,
 }
 
@@ -170,6 +175,20 @@ impl Inner {
     }
 }
 
+/// Resposta do `PEAKS`: `OK <pads> <colunas> <hex...>`. Cada pad ocupa `cols`
+/// bytes em hexadecimal (2 dígitos), na ordem dos pads; pads faltando saem zerados.
+pub fn format_peaks(pads: &[Vec<u8>], cols: usize) -> String {
+    let mut out = format!("OK {} {}", pads.len(), cols);
+    for pad in pads {
+        out.push(' ');
+        for c in 0..cols {
+            let v = pad.get(c).copied().unwrap_or(0);
+            out.push_str(&format!("{v:02x}"));
+        }
+    }
+    out
+}
+
 fn reply(stream: &mut TcpStream, line: &str) {
     let _ = stream.write_all(format!("{line}\n").as_bytes());
     let _ = stream.flush();
@@ -251,6 +270,17 @@ fn handle_conn(inner: Arc<Inner>, mut stream: TcpStream) -> io::Result<()> {
                 reply(&mut stream, "OK");
             }
         }
+        "PEAKS" if parts.len() >= 3 => {
+            if !inner.token_ok(parts[2]) {
+                reply(&mut stream, "ERR auth");
+                return Ok(());
+            }
+            let provider = inner.peaks_provider.lock().ok().and_then(|g| g.clone());
+            match provider {
+                Some(p) => reply(&mut stream, &format_peaks(&p(), PEAK_COLUMNS)),
+                None => reply(&mut stream, "ERR nopeaks"),
+            }
+        }
         _ => reply(&mut stream, "ERR proto"),
     }
     Ok(())
@@ -275,6 +305,7 @@ impl PhoneLink {
             tokens: Mutex::new(Vec::new()),
             received: Mutex::new(Vec::new()),
             pad_handler: Mutex::new(None),
+            peaks_provider: Mutex::new(None),
             status: Mutex::new(if udp.is_some() { "aguardando celular".into() } else { "descoberta indisponivel (porta UDP ocupada)".into() }),
         });
         inner.load_tokens();
@@ -324,6 +355,13 @@ impl PhoneLink {
         }
 
         Ok(PhoneLink { inner })
+    }
+
+    /// Liga o pedido `PEAKS` do celular a uma função que devolve a onda dos pads.
+    pub fn set_peaks_provider(&self, p: PeaksProvider) {
+        if let Ok(mut g) = self.inner.peaks_provider.lock() {
+            *g = Some(p);
+        }
     }
 
     /// Liga os toques do celular a uma função (ex.: `Shared::pad_press`).
@@ -475,5 +513,16 @@ mod tests {
         let token = talk(a.tcp_port(), &format!("MP4TT1 PAIR {} P", a.code()), b"")[3..].to_string();
         let b = PhoneLink::start(cfg(dir.path())).unwrap();
         assert_eq!(talk(b.tcp_port(), &format!("MP4TT1 HELLO {token}"), b""), "OK PC");
+    }
+}
+
+#[cfg(test)]
+mod peaks_format_tests {
+    use super::*;
+
+    #[test]
+    fn format_peaks_has_header_and_hex_per_pad() {
+        let s = format_peaks(&[vec![0, 255, 16], vec![1]], 3);
+        assert_eq!(s, "OK 2 3 00ff10 010000");
     }
 }

@@ -42,6 +42,12 @@ class ShareActivity : ComponentActivity() {
     var audio by mutableStateOf<List<VideoItem>>(emptyList())
     var updateBuild by mutableStateOf<Long?>(null)
     var updating by mutableStateOf(false)
+    /** Onda de cada pad (0..255 por coluna), vinda do plugin pelo PEAKS. */
+    var padPeaks by mutableStateOf<List<IntArray>>(emptyList())
+
+    // Thread própria para o PEAKS: não atrasa os toques de pad na fila do `io`.
+    private val peaksIo = Executors.newSingleThreadScheduledExecutor()
+    private var peaksSig = ""
 
     private var token: String? = null
     private var host: String? = null
@@ -78,6 +84,8 @@ class ShareActivity : ComponentActivity() {
 
         setContent { IosTheme { AppScreen(this) } }
         checkUpdate()
+        // Atualiza a onda dos pads a cada 3 s (o slice muda no plugin sem aviso).
+        peaksIo.scheduleWithFixedDelay({ fetchPeaks() }, 0, 3, java.util.concurrent.TimeUnit.SECONDS)
 
         if (paired) {
             pendingShare?.let { sendUri(it) ; pendingShare = null }
@@ -148,6 +156,7 @@ class ShareActivity : ComponentActivity() {
                     busy = null
                     codeInput = ""
                     discovered = null
+                    refreshPeaks()
                     pendingShare?.let { sendUri(it); pendingShare = null }
                     if (mediaGranted) loadLibrary()
                 }
@@ -285,7 +294,28 @@ class ShareActivity : ComponentActivity() {
         }
     }
 
+    /** Busca a onda dos pads no plugin (roda na peaksIo). Silencioso se o PC não responder. */
+    private fun fetchPeaks() {
+        val t = token ?: return
+        val h = host ?: return
+        if (port == 0) return
+        try {
+            val p = PhoneLink.peaks(h, port, t)
+            val sig = p.joinToString("|") { it.joinToString(",") }
+            if (sig != peaksSig) {
+                peaksSig = sig
+                ui.post { padPeaks = p }
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    fun refreshPeaks() {
+        peaksIo.execute { fetchPeaks() }
+    }
+
     override fun onDestroy() {
+        peaksIo.shutdownNow()
         io.shutdownNow()
         super.onDestroy()
     }

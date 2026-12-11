@@ -6,7 +6,9 @@ import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
 import android.util.Size
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -177,7 +179,7 @@ private fun PadPanel(a: ShareActivity) {
                 for (col in 0 until 3) {
                     // Pad 1 fica embaixo à esquerda, como no plugin.
                     val idx = (2 - row) * 3 + col
-                    PadCell(Modifier.weight(1f), cellDp.dp) { down -> a.padTouch(idx, down) }
+                    PadCell(Modifier.weight(1f), cellDp.dp, a.padPeaks.getOrNull(idx)) { down -> a.padTouch(idx, down) }
                 }
             }
             Spacer(Modifier.height(8.dp))
@@ -201,8 +203,9 @@ private fun PadPanel(a: ShareActivity) {
 }
 
 @Composable
-private fun PadCell(modifier: Modifier, height: Dp, onTouch: (Boolean) -> Unit) {
+private fun PadCell(modifier: Modifier, height: Dp, peaks: IntArray?, onTouch: (Boolean) -> Unit) {
     var pressed by remember { mutableStateOf(false) }
+    val waveColor = if (pressed) Color.White else IosBlue.copy(alpha = 0.55f)
     Box(
         modifier
             .height(height)
@@ -219,7 +222,26 @@ private fun PadCell(modifier: Modifier, height: Dp, onTouch: (Boolean) -> Unit) 
                     }
                 )
             }
-    )
+    ) {
+        // Onda do slice (espelhada no centro), uma barra por coluna.
+        if (peaks != null && peaks.isNotEmpty()) {
+            Canvas(Modifier.fillMaxSize().padding(6.dp)) {
+                val n = peaks.size
+                val colW = size.width / n
+                val mid = size.height / 2f
+                for (i in 0 until n) {
+                    val h = (peaks[i] / 255f) * (size.height / 2f)
+                    val x = i * colW + colW / 2f
+                    drawLine(
+                        color = waveColor,
+                        start = Offset(x, mid - h.coerceAtLeast(0.5f)),
+                        end = Offset(x, mid + h.coerceAtLeast(0.5f)),
+                        strokeWidth = (colW * 0.7f).coerceAtLeast(1f)
+                    )
+                }
+            }
+        }
+    }
 }
 
 @Composable
