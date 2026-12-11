@@ -471,7 +471,10 @@ impl EditorState {
             }
         }
 
-        if base.double_clicked() {
+        // Duplo clique OU Alt+clique: novo corte (marcador) no ponto clicado.
+        // Cada slice vai para o próximo pad em sequência (1, 2, 3...).
+        let alt = ui.input(|i| i.modifiers.alt);
+        if base.double_clicked() || (alt && base.clicked()) {
             if let Some(pos) = base.interact_pointer_pos() {
                 let f = slicer::snap_to_zero_crossing(&bank.samples, ch, x_to_frame(pos.x), 64);
                 let mut markers = slicer::markers_from_slices(&bank.slices);
@@ -481,7 +484,7 @@ impl EditorState {
         }
 
         // ---- tocar o slice enquanto o botão está apertado (sai pelo FL) ----
-        let down = base.is_pointer_button_down_on() && !marker_hot;
+        let down = base.is_pointer_button_down_on() && !marker_hot && !alt;
         if down && self.wave_audition.is_none() {
             if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
                 if let Some(idx) = slicer::slice_at(&bank.slices, x_to_frame(pos.x)) {
