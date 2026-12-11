@@ -260,7 +260,7 @@ private fun PadCell(modifier: Modifier, height: Dp, peaks: IntArray?, onTouch: (
 @Composable
 private fun LibraryScreen(a: ShareActivity) {
     var tab by rememberSaveable { mutableStateOf(0) }
-    var size by rememberSaveable { mutableStateOf(0) }   // 0 = pequeno, 1 = grande
+    var size by rememberSaveable { mutableStateOf(1) }   // 0 = pequeno, 1 = grande (padrão)
     var folder by rememberSaveable { mutableStateOf<String?>(null) }
 
     Column(

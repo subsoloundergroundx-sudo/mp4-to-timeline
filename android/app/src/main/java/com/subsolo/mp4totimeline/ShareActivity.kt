@@ -85,6 +85,8 @@ class ShareActivity : ComponentActivity() {
 
         setContent { IosTheme { AppScreen(this) } }
         checkUpdate()
+        // Pareamento rápido: sem pareamento, já procura o PC ao abrir o app.
+        if (!paired) findPc()
         // Atualiza a onda dos pads a cada 3 s (o slice muda no plugin sem aviso).
         peaksIo.scheduleWithFixedDelay({ fetchPeaks() }, 0, 3, java.util.concurrent.TimeUnit.SECONDS)
 
