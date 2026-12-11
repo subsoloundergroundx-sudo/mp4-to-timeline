@@ -64,7 +64,7 @@ jobs:
           # com o nome antigo: builds antigas baixam esse nome para se atualizar.
           New-Item -ItemType Directory -Force -Path dist/release | Out-Null
           Copy-Item target/release/mp4_to_timeline.dll dist/release/MP4ToTimeline.vst3
-          Copy-Item target/release/mp4_to_timeline.dll dist/release/MP4ToTimeline.clap
+
       - name: Build installer (Inno Setup)
         shell: pwsh
         run: |
@@ -92,7 +92,7 @@ jobs:
           Set-Content -NoNewline -Path version.txt -Value "${{ github.run_number }}"
           gh release delete latest --cleanup-tag --yes 2>$null
           $global:LASTEXITCODE = 0
-          gh release create latest "dist/release/MP4ToTimeline.vst3" "dist/release/MP4ToTimeline.clap" "dist/MP4ToTimeline-Setup.exe" version.txt --title "Latest build" --notes "Auto-update build ${{ github.run_number }}" --target "${{ github.sha }}"
+          gh release create latest "dist/release/MP4ToTimeline.vst3" "dist/MP4ToTimeline-Setup.exe" version.txt --title "Latest build" --notes "Auto-update build ${{ github.run_number }}" --target "${{ github.sha }}"
 
   # App Android (pasta android/): descobre o plugin na Wi-Fi, pareia e envia
   # o MP4 pelo menu "Compartilhar com...". Build debug, sem assinatura.
