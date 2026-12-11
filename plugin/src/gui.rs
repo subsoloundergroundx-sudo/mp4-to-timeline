@@ -776,10 +776,42 @@ impl EditorState {
                 changed |= ui.add(egui::Slider::new(&mut p.eq_high_db, -12.0..=12.0).suffix(" dB")).changed();
             });
             ui.end_row();
+            ui.label("Grupo de corte");
+            egui::ComboBox::from_id_salt("pad_group")
+                .selected_text(if p.group == 0 { "sem grupo".to_string() } else { format!("grupo {}", p.group) })
+                .show_ui(ui, |ui| {
+                    for g in 0..=8u8 {
+                        let label = if g == 0 { "sem grupo".to_string() } else { format!("grupo {g}") };
+                        changed |= ui.selectable_value(&mut p.group, g, label).changed();
+                    }
+                });
+            ui.end_row();
         });
         if changed {
             self.shared.set_pad_params(sel, p);
         }
+
+        // Envelope visual: ataque (subida), sustain e release (queda).
+        let (env, _) = ui.allocate_exact_size(Vec2::new(240.0, 56.0), Sense::hover());
+        let painter = ui.painter_at(env);
+        painter.rect_filled(env, 4.0, Color32::from_gray(24));
+        let (l, r, top, bot) = (env.left(), env.right(), env.top() + 6.0, env.bottom() - 4.0);
+        let w = r - l;
+        let a_x = l + w * (0.02 + 0.38 * (p.attack_ms / 500.0).clamp(0.0, 1.0));
+        let s_x = l + w * 0.6;
+        let rel_x = (s_x + w * 0.35 * (p.release_ms / 2000.0).clamp(0.0, 1.0)).min(r);
+        painter.add(egui::Shape::line(
+            vec![Pos2::new(l, bot), Pos2::new(a_x, top), Pos2::new(s_x, top), Pos2::new(rel_x, bot)],
+            Stroke::new(1.5, ACCENT),
+        ));
+        ui.label("Ataque e release (arraste os sliders acima)");
+
+        // Ouvir a sample inteira deste pad (sai pelo FL, como um toque).
+        ui.horizontal(|ui| {
+            if ui.button("Ouvir sample").clicked() {
+                self.shared.pad_press(BASE_NOTE + sel as u8);
+            }
+        });
 
         // Stretch só deste pad, com o mesmo algoritmo e duração do painel geral.
         let beats = if self.stretch_preset == PRESETS.len() {
