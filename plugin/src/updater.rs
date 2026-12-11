@@ -129,6 +129,12 @@ fn check(_dll: &Path) -> Result<(), String> {
 
 /// Fire-and-forget background check; never blocks the GUI.
 pub fn spawn_check() {
+    // Build local (sem BUILD_ID do CI) vale 0: sem esta guarda o updater acharia
+    // sempre uma versão "nova" e sobrescreveria o VST3 instalado a cada abertura.
+    if build_id() == 0 {
+        set_status("build de desenvolvimento (sem auto-atualizacao)");
+        return;
+    }
     let Some(dll) = dll_path() else { return };
     set_status("verificando atualizacao...");
     std::thread::spawn(move || {

@@ -5,6 +5,7 @@
 //! pelo mesmo caminho das notas MIDI — o som sai pelo mixer do FL Studio.
 
 use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, Ui, Vec2};
+use mp4_to_timeline_core::dsp::{PadParams, EQ_HIGH_HZ, EQ_LOW_HZ, EQ_MID_HZ};
 use mp4_to_timeline_core::sampler::{note_name, SampleBank, BASE_NOTE};
 use mp4_to_timeline_core::slicer::{self, MAX_SLICES, MIN_SLICE_FRAMES};
 use mp4_to_timeline_core::stretch::{self, Algo, PRESETS};
@@ -19,6 +20,23 @@ const MIN_VISIBLE_FRAMES: usize = 512;
 const PAD_COLUMNS: usize = 44;
 
 const ACCENT: Color32 = Color32::from_rgb(90, 200, 230);
+
+// Curva do EQ no mini editor.
+const EQ_W: f32 = 240.0;
+const EQ_H: f32 = 90.0;
+const EQ_F_MIN: f64 = 40.0;
+const EQ_F_MAX: f64 = 16_000.0;
+const EQ_DB: f32 = 12.0;
+
+/// Aproximação visual da resposta do EQ: shelf nos graves, pico nos médios e
+/// shelf nos agudos. O áudio usa os filtros reais do core; isto só desenha a curva.
+fn eq_curve_db(p: &PadParams, f: f64) -> f32 {
+    let lo = p.eq_low_db as f64 / (1.0 + (f / EQ_LOW_HZ).powi(2));
+    let hi_r = (f / EQ_HIGH_HZ).powi(2);
+    let hi = p.eq_high_db as f64 * hi_r / (1.0 + hi_r);
+    let mid = p.eq_mid_db as f64 * (-0.5 * (f / EQ_MID_HZ).log2().powi(2)).exp();
+    (lo + hi + mid) as f32
+}
 const MARKER: Color32 = Color32::from_rgb(255, 170, 60);
 
 #[derive(Clone, Copy, PartialEq)]
@@ -745,16 +763,78 @@ impl EditorState {
         });
     }
 
+    /// Curva do EQ de 3 bandas: arraste cada bolinha na vertical; duplo clique zera.
+    fn draw_eq_curve(&mut self, ui: &mut Ui, p: &mut PadParams) -> bool {
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(EQ_W, EQ_H), Sense::hover());
+        let painter = ui.painter_at(rect);
+        painter.rect_filled(rect, 4.0, Color32::from_gray(24));
+        let span = EQ_F_MAX.log2() - EQ_F_MIN.log2();
+        let f_to_x = |f: f64| rect.left() + ((f.log2() - EQ_F_MIN.log2()) / span) as f32 * rect.width();
+        let usable = rect.height() * 0.5 - 6.0;
+        let db_to_y = |db: f32| rect.center().y - db / EQ_DB * usable;
+        let y_to_db = |y: f32| ((rect.center().y - y) / usable * EQ_DB).clamp(-EQ_DB, EQ_DB);
+
+        painter.line_segment(
+            [Pos2::new(rect.left(), rect.center().y), Pos2::new(rect.right(), rect.center().y)],
+            Stroke::new(1.0, Color32::from_gray(70)),
+        );
+        let pts: Vec<Pos2> = (0..=64)
+            .map(|k| {
+                let t = k as f64 / 64.0;
+                let f = 2f64.powf(EQ_F_MIN.log2() + t * span);
+                Pos2::new(rect.left() + t as f32 * rect.width(), db_to_y(eq_curve_db(p, f)))
+            })
+            .collect();
+        painter.add(egui::Shape::line(pts, Stroke::new(1.5, ACCENT)));
+
+        let mut changed = false;
+        for (i, freq) in [EQ_LOW_HZ, EQ_MID_HZ, EQ_HIGH_HZ].into_iter().enumerate() {
+            let gain = match i {
+                0 => &mut p.eq_low_db,
+                1 => &mut p.eq_mid_db,
+                _ => &mut p.eq_high_db,
+            };
+            let center = Pos2::new(f_to_x(freq), db_to_y(*gain));
+            let hit = Rect::from_center_size(center, Vec2::splat(16.0));
+            let resp = ui.interact(hit, ui.make_persistent_id(("eq_band", i)), Sense::click_and_drag());
+            if resp.dragged() {
+                if let Some(pos) = resp.interact_pointer_pos() {
+                    *gain = y_to_db(pos.y);
+                    changed = true;
+                }
+            }
+            if resp.double_clicked() {
+                *gain = 0.0;
+                changed = true;
+            }
+            if resp.hovered() || resp.dragged() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+            }
+            let fill = if resp.hovered() || resp.dragged() { Color32::WHITE } else { ACCENT };
+            painter.circle_filled(center, 5.0, fill);
+        }
+        ui.weak(format!(
+            "graves {:+.1} dB | médios {:+.1} dB | agudos {:+.1} dB",
+            p.eq_low_db, p.eq_mid_db, p.eq_high_db
+        ));
+        changed
+    }
+
     /// Mini-editor do pad selecionado: attack, release, pan, tom, EQ de 3 bandas
     /// e stretch só deste slice. Mudanças vão direto para a thread de áudio.
     fn draw_pad_editor(&mut self, ui: &mut Ui) {
-        let (Some(bank), Some(sel)) = (self.bank.clone(), self.selected) else { return };
-        if sel >= bank.slices.len() {
+        ui.separator();
+        // Sempre mostra o bloco do editor, com uma dica quando não há nada para editar.
+        let Some(bank) = self.bank.clone() else {
+            ui.weak("Editor de pad: abra um arquivo para editar os pads aqui.");
             return;
-        }
+        };
+        let Some(sel) = self.selected.filter(|&s| s < bank.slices.len()) else {
+            ui.weak("Editor de pad: clique num pad ou num slice da waveform para editar aqui.");
+            return;
+        };
         let mut p = self.shared.pad_params(sel);
         let mut changed = false;
-        ui.separator();
         ui.label(format!("Pad {} - ajustes", sel + 1));
         egui::Grid::new("pad_editor").num_columns(2).show(ui, |ui| {
             ui.label("Attack");
@@ -769,13 +849,6 @@ impl EditorState {
             ui.label("Tom");
             changed |= ui.add(egui::Slider::new(&mut p.pitch_st, -12.0..=12.0).suffix(" st")).changed();
             ui.end_row();
-            ui.label("EQ graves / médios / agudos");
-            ui.horizontal(|ui| {
-                changed |= ui.add(egui::Slider::new(&mut p.eq_low_db, -12.0..=12.0).suffix(" dB")).changed();
-                changed |= ui.add(egui::Slider::new(&mut p.eq_mid_db, -12.0..=12.0).suffix(" dB")).changed();
-                changed |= ui.add(egui::Slider::new(&mut p.eq_high_db, -12.0..=12.0).suffix(" dB")).changed();
-            });
-            ui.end_row();
             ui.label("Grupo de corte");
             egui::ComboBox::from_id_salt("pad_group")
                 .selected_text(if p.group == 0 { "sem grupo".to_string() } else { format!("grupo {}", p.group) })
@@ -787,6 +860,8 @@ impl EditorState {
                 });
             ui.end_row();
         });
+        ui.label("EQ 3 bandas (arraste as bolinhas; duplo clique zera)");
+        changed |= self.draw_eq_curve(ui, &mut p);
         if changed {
             self.shared.set_pad_params(sel, p);
         }
