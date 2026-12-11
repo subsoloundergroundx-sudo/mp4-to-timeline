@@ -247,7 +247,9 @@ impl Plugin for Mp4ToTimeline {
         let sampler = &mut self.sampler;
         self.shared.drain_pads(|key, down| {
             if down {
-                sampler.note_on(bank, key, 0.9, host_sr, &params);
+                // Usa os ajustes do pad (attack, release, EQ, volume), não os padrões.
+                let pad = self.shared.pad_params((key - mp4_to_timeline_core::sampler::BASE_NOTE) as usize);
+                sampler.note_on_pad(bank, key, 0.9, host_sr, &params, &pad);
             } else {
                 sampler.note_off(key, &params);
             }
@@ -264,7 +266,9 @@ impl Plugin for Mp4ToTimeline {
             match event {
                 NoteEvent::NoteOn { key, velocity, .. } => {
                     if let Some(k) = key.number() {
-                        sampler.note_on(bank, self.shared.remap_key(k), velocity, host_sr, &params);
+                        let k2 = self.shared.remap_key(k);
+                        let pad = self.shared.pad_params(k2.saturating_sub(mp4_to_timeline_core::sampler::BASE_NOTE) as usize);
+                        sampler.note_on_pad(bank, k2, velocity, host_sr, &params, &pad);
                     }
                 }
                 NoteEvent::NoteOff { key, .. } => {
