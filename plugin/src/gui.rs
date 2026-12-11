@@ -608,6 +608,9 @@ impl EditorState {
                         ACCENT
                     } else if learning {
                         Color32::from_rgb(120, 80, 30)
+                    } else if exists && self.selected != Some(idx) && self.shared.pad_color(idx).is_some() {
+                        let [r, g, b] = self.shared.pad_color(idx).unwrap_or([45, 55, 65]);
+                        Color32::from_rgb(r, g, b)
                     } else if self.selected == Some(idx) {
                         Color32::from_rgb(52, 92, 112)
                     } else if resp.hovered() {
@@ -865,6 +868,21 @@ impl EditorState {
         let mut p = self.shared.pad_params(sel);
         let mut changed = false;
         ui.label(format!("Pad {} - ajustes", sel + 1));
+        ui.horizontal(|ui| {
+            ui.label("Insert");
+            let mut ins = self.shared.pad_insert(sel) as u32;
+            if ui.add(egui::DragValue::new(&mut ins).range(0..=125)).changed() {
+                self.shared.set_pad_insert(sel, ins as u8);
+            }
+            ui.label("Cor");
+            let mut c = self.shared.pad_color(sel).unwrap_or([45, 55, 65]);
+            if ui.color_edit_button_srgb(&mut c).changed() {
+                self.shared.set_pad_color(sel, Some(c));
+            }
+            if ui.small_button("Padrao").clicked() {
+                self.shared.set_pad_color(sel, None);
+            }
+        });
         egui::Grid::new("pad_editor").num_columns(2).show(ui, |ui| {
             ui.label("Attack");
             changed |= ui.add(egui::Slider::new(&mut p.attack_ms, 0.0..=500.0).suffix(" ms")).changed();

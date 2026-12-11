@@ -49,6 +49,10 @@ pub struct PersistState {
     pub ui_scale: f32,
     /// Ajustes individuais de cada pad (volume, pan, pitch, attack/release, EQ).
     pub pad_params: Vec<PadParams>,
+    /// Cor de cada pad (None = padrão da interface).
+    pub pad_color: Vec<Option<[u8; 3]>>,
+    /// Número de insert do mixer guardado para cada pad (0 = nenhum).
+    pub pad_insert: Vec<u8>,
 }
 
 /// Estado anterior ao último stretch (um nível de desfazer).
@@ -334,6 +338,30 @@ impl Shared {
 
     // ---------- teclas dos pads ----------
     /// Teclas atuais (padrão estilo Koala nos 9 primeiros: Q W E / A S D / Z X C).
+    /// Cor do pad (None = padrao).
+    pub fn pad_color(&self, idx: usize) -> Option<[u8; 3]> {
+        self.lock_persist().pad_color.get(idx).copied().flatten()
+    }
+    pub fn set_pad_color(&self, idx: usize, c: Option<[u8; 3]>) {
+        if idx >= PAD_COUNT {
+            return;
+        }
+        let mut p = self.lock_persist();
+        p.pad_color.resize(PAD_COUNT, None);
+        p.pad_color[idx] = c;
+    }
+    /// Insert do mixer guardado para o pad (0 = nenhum, 1..=125).
+    pub fn pad_insert(&self, idx: usize) -> u8 {
+        self.lock_persist().pad_insert.get(idx).copied().unwrap_or(0)
+    }
+    pub fn set_pad_insert(&self, idx: usize, v: u8) {
+        if idx >= PAD_COUNT {
+            return;
+        }
+        let mut p = self.lock_persist();
+        p.pad_insert.resize(PAD_COUNT, 0);
+        p.pad_insert[idx] = v.min(125);
+    }
     pub fn pad_keys(&self) -> Vec<String> {
         const DEFAULT: [&str; 9] = ["Z", "X", "C", "A", "S", "D", "Q", "W", "E"];
         let mut keys = self.lock_persist().pad_keys.clone();
