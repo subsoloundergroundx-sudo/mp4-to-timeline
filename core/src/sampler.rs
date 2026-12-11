@@ -113,6 +113,9 @@ struct Voice {
     eq_l: Eq3State,
     eq_r: Eq3State,
     group: u8,
+    /// Loop: ao chegar no fim, volta para `start` em vez de parar.
+    looping: bool,
+    start: usize,
 }
 
 impl Voice {
@@ -127,6 +130,8 @@ impl Voice {
         eq_l: Eq3State::ZERO,
         eq_r: Eq3State::ZERO,
         group: 0,
+        looping: false,
+        start: 0,
         active: false,
         key: 0,
         end: 0,
@@ -220,6 +225,13 @@ impl Sampler {
         let out_frames = (slice.end - slice.start) as f32 / rate as f32;
         let end_len = if pad_rel > 0.0 { pad_rel } else { END_FADE_FRAMES }.min(out_frames * 0.5).max(1.0);
         let eq_on = pad.eq_active();
+        // Loop liga/desliga: se já está tocando em loop, este toque para.
+        if pad.loop_on {
+            if let Some(v) = self.voices.iter_mut().find(|v| v.active && v.looping && v.key == key) {
+                v.start_release(if v.gate_rel > 0.0 { v.gate_rel } else { p.release_frames });
+                return;
+            }
+        }
         self.voices[slot] = Voice {
             active: true,
             key,
@@ -242,6 +254,8 @@ impl Sampler {
             eq_l: Eq3State::ZERO,
             eq_r: Eq3State::ZERO,
             group: pad.group,
+            looping: pad.loop_on,
+            start: slice.start,
         };
     }
 
@@ -250,7 +264,8 @@ impl Sampler {
         if !p.gate {
             return;
         }
-        for v in self.voices.iter_mut().filter(|v| v.active && v.key == key) {
+        // Em loop, quem para é o próximo toque (note_on), não a soltura.
+        for v in self.voices.iter_mut().filter(|v| v.active && v.key == key && !v.looping) {
             v.start_release(if v.gate_rel > 0.0 { v.gate_rel } else { p.release_frames });
         }
     }
@@ -264,6 +279,9 @@ impl Sampler {
         for v in self.voices.iter_mut().filter(|v| v.active) {
             let end = v.end.min(total);
             for i in 0..n {
+                if v.looping && v.pos >= end as f64 {
+                    v.pos = v.start as f64;
+                }
                 if v.pos < 0.0 || v.pos >= end as f64 {
                     v.active = false;
                     break;
@@ -285,7 +303,7 @@ impl Sampler {
 
                 let fade_in = (v.age / v.attack).min(1.0);
                 let remaining = ((end as f64 - v.pos) / v.rate) as f32;
-                let end_fade = (remaining / v.end_len).min(1.0);
+                let end_fade = if v.looping { 1.0 } else { (remaining / v.end_len).min(1.0) };
                 let mut g = v.gain * fade_in * end_fade;
                 if v.releasing {
                     g *= 1.0 - v.rel_pos / v.rel_len;

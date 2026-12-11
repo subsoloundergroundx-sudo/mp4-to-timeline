@@ -967,6 +967,7 @@ impl EditorState {
             if ui.color_edit_button_srgb(&mut c).changed() {
                 self.shared.set_pad_color(sel, Some(c));
             }
+            changed |= ui.checkbox(&mut p.loop_on, "Loop").changed();
             if ui.small_button("Padrao").clicked() {
                 self.shared.set_pad_color(sel, None);
             }

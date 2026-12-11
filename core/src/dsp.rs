@@ -28,6 +28,8 @@ pub struct PadParams {
     pub eq_high_db: f32,
     /// Grupo de corte: pads do mesmo grupo se cortam (0 = sem grupo).
     pub group: u8,
+    /// Loop liga/desliga: toque começa o loop, outro toque para (como o Koala, modo Hold).
+    pub loop_on: bool,
 }
 
 impl Default for PadParams {
@@ -42,6 +44,7 @@ impl Default for PadParams {
             eq_mid_db: 0.0,
             eq_high_db: 0.0,
             group: 0,
+            loop_on: false,
         }
     }
 }
