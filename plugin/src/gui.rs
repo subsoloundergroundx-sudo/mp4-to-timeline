@@ -7,6 +7,7 @@
 use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, Ui, Vec2};
 use mp4_to_timeline_core::sampler::{note_name, SampleBank, BASE_NOTE};
 use mp4_to_timeline_core::slicer::{self, MAX_SLICES, MIN_SLICE_FRAMES};
+use mp4_to_timeline_core::stretch::{self, Algo, PRESETS};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -57,6 +58,11 @@ pub struct EditorState {
     sensitivity: f32,
     grid_div: usize,
     even_n: usize,
+    stretch_algo: Algo,
+    /// Índice em PRESETS; PRESETS.len() = "Custom".
+    stretch_preset: usize,
+    custom_bars: u32,
+    custom_beats: f64,
 }
 
 impl EditorState {
@@ -79,6 +85,10 @@ impl EditorState {
             sensitivity: 0.5,
             grid_div: 3,
             even_n: 16,
+            stretch_algo: Algo::Modern,
+            stretch_preset: 2,
+            custom_bars: 1,
+            custom_beats: 0.0,
         }
     }
 
@@ -161,6 +171,7 @@ impl EditorState {
                     ui.group(|ui| {
                         ui.set_width(wave_w);
                         self.draw_settings(ui);
+                        self.draw_stretch(ui);
                     });
                 });
                 ui.add_space(6.0);
@@ -627,6 +638,77 @@ impl EditorState {
     }
 
     // ======================= ajustes =======================
+
+    /// Controles de stretch: algoritmo, duração (presets ou Custom) e Esticar/Desfazer.
+    fn draw_stretch(&mut self, ui: &mut Ui) {
+        let Some(bank) = self.bank.clone() else { return };
+        ui.separator();
+        ui.label("Esticar ao tempo");
+        ui.horizontal(|ui| {
+            egui::ComboBox::from_id_salt("stretch_algo")
+                .selected_text(self.stretch_algo.name())
+                .show_ui(ui, |ui| {
+                    for a in Algo::ALL {
+                        ui.selectable_value(&mut self.stretch_algo, a, a.name());
+                    }
+                });
+            ui.weak(self.stretch_algo.hint());
+        });
+        ui.horizontal_wrapped(|ui| {
+            for (i, (label, _)) in PRESETS.iter().enumerate() {
+                ui.selectable_value(&mut self.stretch_preset, i, *label);
+            }
+            ui.selectable_value(&mut self.stretch_preset, PRESETS.len(), "Custom");
+        });
+        if self.stretch_preset == PRESETS.len() {
+            ui.horizontal(|ui| {
+                ui.add(egui::DragValue::new(&mut self.custom_bars).range(0..=128).suffix(" bar"));
+                ui.add(
+                    egui::DragValue::new(&mut self.custom_beats)
+                        .range(0.0..=3.0)
+                        .speed(0.05)
+                        .suffix(" beat"),
+                );
+            });
+        }
+        let beats = if self.stretch_preset == PRESETS.len() {
+            stretch::custom_beats(self.custom_bars, self.custom_beats)
+        } else {
+            PRESETS[self.stretch_preset].1
+        };
+        ui.horizontal(|ui| {
+            if ui.button("Esticar").clicked() {
+                self.apply_stretch(&bank, beats);
+            }
+            if self.shared.can_undo() && ui.button("Desfazer").clicked() {
+                self.shared.undo_audio();
+            }
+        });
+    }
+
+    /// Estica o áudio inteiro para `beats` batidas no andamento do host
+    /// (ou do sample, ou 120 BPM). Roda em thread própria: não trava a tela.
+    fn apply_stretch(&self, bank: &Arc<SampleBank>, beats: f64) {
+        let bpm = self.shared.host_bpm().or(self.shared.sample_bpm()).unwrap_or(120.0);
+        let ch = bank.channels.max(1);
+        let current = bank.samples.len() / ch;
+        let target = stretch::target_frames(beats, bpm, bank.sample_rate);
+        if target == 0 {
+            self.shared.set_status("duracao invalida");
+            return;
+        }
+        let ratio = stretch::ratio_for(current, target);
+        let samples = bank.samples.clone();
+        let markers = slicer::markers_from_slices(&bank.slices);
+        let (channels, sr, algo) = (bank.channels, bank.sample_rate, self.stretch_algo);
+        let shared = self.shared.clone();
+        self.shared.set_status("esticando...");
+        std::thread::spawn(move || {
+            let edited = stretch::stretch_all(&samples[..], channels, sr, &markers, algo, ratio);
+            shared.replace_audio(edited.samples, &edited.markers, None);
+            shared.set_status(format!("esticado para {beats} batidas"));
+        });
+    }
 
     fn draw_settings(&mut self, ui: &mut Ui) {
         let mut st = self.shared.settings();
