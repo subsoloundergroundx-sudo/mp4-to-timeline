@@ -4,6 +4,7 @@
 //! Regra de ouro: a thread de áudio NUNCA espera. Ela só lê átomos e usa
 //! `try_lock`; se a GUI estiver mexendo, tenta de novo no próximo bloco.
 
+use mp4_to_timeline_core::dsp::PadParams;
 use mp4_to_timeline_core::sampler::{SampleBank, VoiceParams, BASE_NOTE};
 use mp4_to_timeline_core::slicer;
 use serde::{Deserialize, Serialize};
@@ -46,6 +47,16 @@ pub struct PersistState {
     pub pad_keys: Vec<String>,
     /// Escala da interface (0 = padrão 1.0).
     pub ui_scale: f32,
+    /// Ajustes individuais de cada pad (volume, pan, pitch, attack/release, EQ).
+    pub pad_params: Vec<PadParams>,
+}
+
+/// Estado anterior ao último stretch (um nível de desfazer).
+pub struct Undo {
+    pub bank: Arc<SampleBank>,
+    pub wav: Option<String>,
+    pub markers: Vec<usize>,
+    pub bpm: Option<f64>,
 }
 
 struct AtomicF32(AtomicU32);
@@ -91,6 +102,11 @@ pub struct Shared {
 
     pad_down: Vec<AtomicBool>,
     pad_up: Vec<AtomicBool>,
+
+    /// Ajustes por pad: a thread de áudio pega o `Arc` com `try_lock`.
+    pads: Mutex<Arc<Vec<PadParams>>>,
+    pads_version: AtomicU64,
+    undo: Mutex<Option<Undo>>,
 }
 
 impl Shared {
@@ -110,6 +126,9 @@ impl Shared {
             host_bpm: AtomicF64::new(0.0),
             pad_down: flags(),
             pad_up: flags(),
+            pads: Mutex::new(Arc::new(vec![PadParams::default(); PAD_COUNT])),
+            pads_version: AtomicU64::new(0),
+            undo: Mutex::new(None),
         });
         s.load_from_persist();
         s
@@ -124,6 +143,81 @@ impl Shared {
         let p = self.lock_persist().clone();
         self.store_settings(&p.settings);
         self.sample_bpm.set(p.sample_bpm.unwrap_or(0.0));
+        let mut pads = p.pad_params.clone();
+        pads.resize(PAD_COUNT, PadParams::default());
+        *self.pads.lock().unwrap_or_else(|e| e.into_inner()) = Arc::new(pads);
+        self.pads_version.fetch_add(1, Ordering::Release);
+    }
+
+    // ---------- ajustes por pad ----------
+    pub fn pads_version(&self) -> u64 {
+        self.pads_version.load(Ordering::Acquire)
+    }
+    /// Para a thread de áudio: nunca bloqueia. `None` = ocupado, tente depois.
+    pub fn try_pads(&self) -> Option<Arc<Vec<PadParams>>> {
+        self.pads.try_lock().ok().map(|g| g.clone())
+    }
+    pub fn pad_params(&self, idx: usize) -> PadParams {
+        self.pads.lock().unwrap_or_else(|e| e.into_inner()).get(idx).copied().unwrap_or_default()
+    }
+    pub fn set_pad_params(&self, idx: usize, p: PadParams) {
+        if idx >= PAD_COUNT {
+            return;
+        }
+        let list = {
+            let mut g = self.pads.lock().unwrap_or_else(|e| e.into_inner());
+            let mut v: Vec<PadParams> = (**g).clone();
+            v.resize(PAD_COUNT, PadParams::default());
+            v[idx] = p;
+            *g = Arc::new(v.clone());
+            v
+        };
+        self.lock_persist().pad_params = list;
+        self.pads_version.fetch_add(1, Ordering::Release);
+    }
+
+    // ---------- troca de áudio (stretch) com desfazer ----------
+    /// Troca os samples e os marcadores. Guarda o estado anterior para `undo_audio`.
+    pub fn replace_audio(&self, samples: Vec<f32>, markers: &[usize], wav: Option<String>) {
+        let Some(old) = self.bank() else { return };
+        let total = samples.len() / old.channels.max(1);
+        let slices = slicer::slices_from_markers(markers, total);
+        let final_markers = slicer::markers_from_slices(&slices);
+        {
+            let p = self.lock_persist();
+            *self.undo.lock().unwrap_or_else(|e| e.into_inner()) = Some(Undo {
+                bank: old.clone(),
+                wav: p.sample_wav.clone(),
+                markers: p.markers.clone(),
+                bpm: p.sample_bpm,
+            });
+        }
+        self.publish_bank(Some(Arc::new(SampleBank {
+            samples: Arc::new(samples),
+            channels: old.channels,
+            sample_rate: old.sample_rate,
+            slices,
+        })));
+        let mut p = self.lock_persist();
+        p.markers = final_markers;
+        if wav.is_some() {
+            p.sample_wav = wav;
+        }
+    }
+    pub fn can_undo(&self) -> bool {
+        self.undo.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+    }
+    /// Volta ao áudio de antes do último stretch. `true` se desfez algo.
+    pub fn undo_audio(&self) -> bool {
+        let Some(u) = self.undo.lock().unwrap_or_else(|e| e.into_inner()).take() else { return false };
+        self.publish_bank(Some(u.bank));
+        {
+            let mut p = self.lock_persist();
+            p.markers = u.markers;
+            p.sample_wav = u.wav;
+        }
+        self.set_sample_bpm(u.bpm);
+        true
     }
 
     fn store_settings(&self, s: &Settings) {

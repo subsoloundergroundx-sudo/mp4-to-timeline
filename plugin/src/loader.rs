@@ -36,15 +36,26 @@ fn initial_markers(samples: &[f32], channels: usize, sr: u32, total: usize) -> V
     }
 }
 
-/// Extrai o áudio do vídeo e prepara o sampler.
+/// WAV abre direto (não precisa do ffmpeg); o resto (MP4, MP3, M4A...) passa pelo ffmpeg.
+fn load_media(ffmpeg: &Path, path: &Path) -> anyhow::Result<audio_extract::ExtractedAudio> {
+    let is_wav = path.extension().map_or(false, |e| e.eq_ignore_ascii_case("wav"));
+    if is_wav {
+        if let Ok(a) = audio_extract::read_wav(path) {
+            if !a.samples.is_empty() {
+                return Ok(a);
+            }
+        }
+    }
+    audio_extract::extract_audio(ffmpeg, path)
+}
+
+/// Extrai o áudio do arquivo (vídeo ou áudio) e prepara o sampler.
 pub fn spawn_load_video(shared: Arc<Shared>, plugin_dir: PathBuf, video: PathBuf) {
     std::thread::spawn(move || {
         let name = video.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        shared.set_status(format!("Extraindo áudio de {name}..."));
+        shared.set_status(format!("Carregando {name}..."));
         let ffmpeg = audio_extract::locate_ffmpeg(&plugin_dir);
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            audio_extract::extract_audio(&ffmpeg, &video)
-        }));
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| load_media(&ffmpeg, &video)));
         let extracted = match result {
             Ok(Ok(e)) => e,
             Ok(Err(e)) => {
