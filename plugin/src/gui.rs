@@ -433,6 +433,20 @@ impl EditorState {
         // ---- interação: base (tocar/duplo clique) ----
         let base = ui.interact(rect, ui.make_persistent_id("wave_base"), Sense::click_and_drag());
 
+        // ---- com zoom: arrastar com o botão esquerdo desloca a visão (estilo Edge/Edison).
+        // Clique sem arrastar continua tocando o slice.
+        let zoomed = self.view_end - self.view_start < total;
+        let panning = zoomed && base.dragged_by(egui::PointerButton::Primary);
+        if panning {
+            let view_len = (self.view_end - self.view_start).max(1);
+            let delta = (-base.drag_delta().x / rect.width() * view_len as f32).round() as isize;
+            let max_start = total.saturating_sub(view_len) as isize;
+            let new_start = (self.view_start as isize + delta).clamp(0, max_start) as usize;
+            self.view_start = new_start;
+            self.view_end = new_start + view_len;
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+        }
+
         // ---- marcadores (por cima da base) ----
         let mut new_markers: Option<Vec<usize>> = None;
         let mut marker_hot = false;
@@ -486,7 +500,7 @@ impl EditorState {
         }
 
         // ---- tocar o slice enquanto o botão está apertado (sai pelo FL) ----
-        let down = base.is_pointer_button_down_on() && !marker_hot && !alt;
+        let down = base.is_pointer_button_down_on() && !marker_hot && !alt && !panning;
         if down && self.wave_audition.is_none() {
             if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
                 if let Some(idx) = slicer::slice_at(&bank.slices, x_to_frame(pos.x)) {
