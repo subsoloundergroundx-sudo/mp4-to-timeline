@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.align
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -89,6 +90,25 @@ fun AppScreen(a: ShareActivity) {
     Box(Modifier.fillMaxSize().background(IosBg)) {
         if (a.paired) LibraryScreen(a) else PairScreen(a)
         a.busy?.let { BusyCard(it) }
+        // Aviso de atualização (vem do release do GitHub, como no plugin).
+        if (a.updateBuild != null) {
+            Column(
+                Modifier
+                    .align(Alignment.TopCenter)
+                    .statusBarsPadding()
+                    .padding(16.dp)
+                    .fillMaxWidth()
+            ) {
+                IosCard {
+                    Text("Nova versão disponível", fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(10.dp))
+                    IosButton(
+                        text = if (a.updating) "Baixando..." else "Atualizar",
+                        enabled = !a.updating
+                    ) { a.startUpdate() }
+                }
+            }
+        }
     }
 }
 

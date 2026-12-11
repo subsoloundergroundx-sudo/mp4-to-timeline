@@ -12,7 +12,7 @@ android {
         applicationId = "com.suwaveloop.xyz"
         minSdk = 26
         targetSdk = 34
-        versionCode = 3
+        versionCode = System.getenv("BUILD_ID")?.toIntOrNull() ?: 3
         versionName = "0.3.0"
     }
 

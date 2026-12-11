@@ -37,6 +37,8 @@ class ShareActivity : ComponentActivity() {
     var mediaGranted by mutableStateOf(false)
     var videos by mutableStateOf<List<VideoItem>>(emptyList())
     var audio by mutableStateOf<List<VideoItem>>(emptyList())
+    var updateBuild by mutableStateOf<Long?>(null)
+    var updating by mutableStateOf(false)
 
     private var token: String? = null
     private var host: String? = null
@@ -72,6 +74,7 @@ class ShareActivity : ComponentActivity() {
         launchedBySend = pendingShare != null
 
         setContent { IosTheme { AppScreen(this) } }
+        checkUpdate()
 
         if (paired) {
             pendingShare?.let { sendUri(it) ; pendingShare = null }
@@ -232,6 +235,37 @@ class ShareActivity : ComponentActivity() {
         contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
             if (it.moveToFirst()) it.getString(0) else null
         }
+
+    // ---------- Atualização do app ----------
+
+    /** Consulta o release do GitHub em segundo plano; mostra o aviso se houver build mais novo. */
+    fun checkUpdate() {
+        io.execute {
+            val remote = AppUpdater.remoteBuild() ?: return@execute
+            val mine = AppUpdater.installedBuild(applicationContext)
+            ui.post { updateBuild = if (remote > mine) remote else null }
+        }
+    }
+
+    /** Baixa o APK do release e abre o instalador do Android (um toque para confirmar). */
+    fun startUpdate() {
+        if (updating) return
+        updating = true
+        io.execute {
+            val apk = AppUpdater.download(applicationContext)
+            ui.post {
+                updating = false
+                when {
+                    apk == null -> message = "Não consegui baixar a atualização. Tente de novo."
+                    !AppUpdater.canInstall(this) -> {
+                        message = "Permita instalar apps deste aplicativo e toque em Atualizar de novo."
+                        startActivity(AppUpdater.unknownSourcesSettings(this))
+                    }
+                    else -> startActivity(AppUpdater.installIntent(this, apk))
+                }
+            }
+        }
+    }
 
     override fun onDestroy() {
         io.shutdownNow()
