@@ -75,6 +75,7 @@ struct Voice {
     eq: Eq3Coefs,
     eq_l: Eq3State,
     eq_r: Eq3State,
+    group: u8,
 }
 
 impl Voice {
@@ -88,6 +89,7 @@ impl Voice {
         eq: Eq3Coefs::PASS,
         eq_l: Eq3State::ZERO,
         eq_r: Eq3State::ZERO,
+        group: 0,
         active: false,
         key: 0,
         end: 0,
@@ -160,6 +162,12 @@ impl Sampler {
         for v in self.voices.iter_mut().filter(|v| v.active && v.key == key) {
             v.start_release(CHOKE_FRAMES);
         }
+        // Grupo de corte: outro pad do mesmo grupo é cortado (monofônico por grupo).
+        if pad.group != 0 {
+            for v in self.voices.iter_mut().filter(|v| v.active && v.group == pad.group && v.key != key) {
+                v.start_release(CHOKE_FRAMES);
+            }
+        }
         let slot = self
             .voices
             .iter()
@@ -196,6 +204,7 @@ impl Sampler {
             eq: if eq_on { Eq3Coefs::new(host_sr, pad) } else { Eq3Coefs::PASS },
             eq_l: Eq3State::ZERO,
             eq_r: Eq3State::ZERO,
+            group: pad.group,
         };
     }
 
