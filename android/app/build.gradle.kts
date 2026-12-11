@@ -9,7 +9,7 @@ android {
     compileSdk = 34
 
     defaultConfig {
-        applicationId = "com.suwaveapp.xyz"
+        applicationId = "com.suwaveloop.xyz"
         minSdk = 26
         targetSdk = 34
         versionCode = 3
