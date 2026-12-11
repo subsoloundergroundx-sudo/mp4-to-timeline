@@ -185,12 +185,12 @@ impl EditorState {
     }
     fn draw_top_bar(&mut self, ui: &mut Ui, plugin_dir: &Path) {
         ui.horizontal(|ui| {
-            if ui.button("Abrir MP4...").clicked() {
+            if ui.button("Abrir arquivo...").clicked() {
                 let shared = self.shared.clone();
                 let dir = plugin_dir.to_path_buf();
                 std::thread::spawn(move || {
                     if let Some(path) = rfd::FileDialog::new()
-                        .add_filter("Video", &["mp4", "mov", "mkv", "m4v", "webm"])
+                        .add_filter("Video e audio", &["mp4", "mov", "mkv", "m4v", "webm", "wav", "mp3", "m4a", "aac", "flac", "ogg"])
                         .pick_file()
                     {
                         loader::spawn_load_video(shared, dir, path);
