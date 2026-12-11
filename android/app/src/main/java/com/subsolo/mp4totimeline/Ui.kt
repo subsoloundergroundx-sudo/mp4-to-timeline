@@ -9,6 +9,7 @@ import android.util.Size
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -46,6 +47,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -159,6 +161,47 @@ private fun PairScreen(a: ShareActivity) {
 
 // ---------- Biblioteca ----------
 
+/** Painel de pads (3 x 3): cada toque manda "pressionou" e "soltou" ao plugin. */
+@Composable
+private fun PadPanel(a: ShareActivity) {
+    Column(Modifier.fillMaxWidth()) {
+        Text("Pads", fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.height(8.dp))
+        for (row in 0 until 3) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                for (col in 0 until 3) {
+                    // Pad 1 fica embaixo à esquerda, como no plugin.
+                    val idx = (2 - row) * 3 + col
+                    PadCell(Modifier.weight(1f)) { down -> a.padTouch(idx, down) }
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+        }
+    }
+}
+
+@Composable
+private fun PadCell(modifier: Modifier, onTouch: (Boolean) -> Unit) {
+    var pressed by remember { mutableStateOf(false) }
+    Box(
+        modifier
+            .height(56.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (pressed) IosBlue else Color.White)
+            .pointerInput(Unit) {
+                detectTapGestures(
+                    onPress = {
+                        pressed = true
+                        onTouch(true)
+                        tryAwaitRelease()
+                        pressed = false
+                        onTouch(false)
+                    }
+                )
+            }
+    )
+}
+
 @Composable
 private fun LibraryScreen(a: ShareActivity) {
     var tab by rememberSaveable { mutableStateOf(0) }
@@ -180,6 +223,9 @@ private fun LibraryScreen(a: ShareActivity) {
         }
         Spacer(Modifier.height(8.dp))
         Segmented(listOf("Pequeno", "Grande"), size) { size = it }
+        Spacer(Modifier.height(12.dp))
+
+        PadPanel(a)
         Spacer(Modifier.height(12.dp))
 
         if (!a.mediaGranted) {

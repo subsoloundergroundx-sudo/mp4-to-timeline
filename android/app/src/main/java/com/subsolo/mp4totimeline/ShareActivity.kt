@@ -18,6 +18,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import java.io.File
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.InetAddress
 import java.util.concurrent.Executors
 
 class ShareActivity : ComponentActivity() {
@@ -263,6 +266,21 @@ class ShareActivity : ComponentActivity() {
                     }
                     else -> startActivity(AppUpdater.installIntent(this, apk))
                 }
+            }
+        }
+    }
+
+    /** Toque de pad: UDP "P <token> <pad> <1|0>" para o plugin (sem resposta, sem fila). */
+    fun padTouch(idx: Int, down: Boolean) {
+        val t = token ?: return
+        val h = host ?: return
+        io.execute {
+            try {
+                DatagramSocket().use { s ->
+                    val msg = "P $t $idx ${if (down) 1 else 0}".toByteArray()
+                    s.send(DatagramPacket(msg, msg.size, InetAddress.getByName(h), 47655))
+                }
+            } catch (_: Exception) {
             }
         }
     }
