@@ -36,6 +36,7 @@ class ShareActivity : ComponentActivity() {
     var codeInput by mutableStateOf("")
     var mediaGranted by mutableStateOf(false)
     var videos by mutableStateOf<List<VideoItem>>(emptyList())
+    var audio by mutableStateOf<List<VideoItem>>(emptyList())
 
     private var token: String? = null
     private var host: String? = null
@@ -43,13 +44,16 @@ class ShareActivity : ComponentActivity() {
     private var pendingShare: Uri? = null
     private var launchedBySend = false
 
-    private val mediaPermission: String =
-        if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_VIDEO
-        else Manifest.permission.READ_EXTERNAL_STORAGE
+    private val mediaPermissions: Array<String> =
+        if (Build.VERSION.SDK_INT >= 33) {
+            arrayOf(Manifest.permission.READ_MEDIA_VIDEO, Manifest.permission.READ_MEDIA_AUDIO)
+        } else {
+            arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+        }
 
-    private val permLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
-        mediaGranted = ok
-        if (ok) loadLibrary()
+    private val permLauncher = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { grants ->
+        mediaGranted = grants.values.all { it }
+        if (mediaGranted) loadLibrary()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -60,8 +64,9 @@ class ShareActivity : ComponentActivity() {
         port = prefs.getInt("port", 0)
         pcName = prefs.getString("pcName", "PC") ?: "PC"
         paired = token != null
-        mediaGranted = ContextCompat.checkSelfPermission(this, mediaPermission) ==
-            PackageManager.PERMISSION_GRANTED
+        mediaGranted = mediaPermissions.all {
+            ContextCompat.checkSelfPermission(this, it) == PackageManager.PERMISSION_GRANTED
+        }
 
         pendingShare = incomingVideo()
         launchedBySend = pendingShare != null
@@ -159,13 +164,15 @@ class ShareActivity : ComponentActivity() {
 
     // ---------- Biblioteca ----------
 
-    fun requestMedia() = permLauncher.launch(mediaPermission)
+    fun requestMedia() = permLauncher.launch(mediaPermissions)
 
     fun loadLibrary() {
         io.execute {
             val list = MediaLibrary.loadMp4(applicationContext)
+            val sounds = MediaLibrary.loadAudio(applicationContext)
             ui.post {
                 videos = list
+                audio = sounds
                 mediaGranted = true
             }
         }
@@ -182,7 +189,8 @@ class ShareActivity : ComponentActivity() {
         busy = "Preparando..."
         io.execute {
             val name = nameHint ?: displayName(uri) ?: "video.mp4"
-            val tmp = File(cacheDir, "outgoing.mp4")
+            // Nome temporário com a extensão original (o PC decide o tipo pelo nome).
+            val tmp = File(cacheDir, "outgoing_" + name.replace(Regex("[^A-Za-z0-9._-]"), "_"))
             try {
                 contentResolver.openInputStream(uri)!!.use { i ->
                     tmp.outputStream().use { o -> i.copyTo(o) }

@@ -155,7 +155,7 @@ private fun LibraryScreen(a: ShareActivity) {
         Text("Vídeos", fontSize = 30.sp, fontWeight = FontWeight.Bold)
         Text("Pareado com ${a.pcName}", color = IosGray, fontSize = 14.sp)
         Spacer(Modifier.height(12.dp))
-        Segmented(listOf("Recentes", "Pastas"), tab) {
+        Segmented(listOf("Recentes", "Pastas", "Áudio"), tab) {
             tab = it
             folder = null
         }
@@ -168,6 +168,12 @@ private fun LibraryScreen(a: ShareActivity) {
                 Text("Permita o acesso aos vídeos para listar os MP4 do aparelho.")
                 Spacer(Modifier.height(10.dp))
                 IosButton(text = "Permitir acesso") { a.requestMedia() }
+            }
+        } else if (tab == 2) {
+            if (a.audio.isEmpty()) {
+                Text("Nenhum áudio (WAV, MP3, M4A) encontrado.", color = IosGray)
+            } else {
+                VideoGrid(a.audio.take(300), big = size == 1) { a.sendVideo(it) }
             }
         } else if (a.videos.isEmpty()) {
             Text("Nenhum MP4 encontrado no aparelho.", color = IosGray)
