@@ -710,6 +710,79 @@ impl EditorState {
         });
     }
 
+    /// Mini-editor do pad selecionado: attack, release, pan, tom, EQ de 3 bandas
+    /// e stretch só deste slice. Mudanças vão direto para a thread de áudio.
+    fn draw_pad_editor(&mut self, ui: &mut Ui) {
+        let (Some(bank), Some(sel)) = (self.bank.clone(), self.selected) else { return };
+        if sel >= bank.slices.len() {
+            return;
+        }
+        let mut p = self.shared.pad_params(sel);
+        let mut changed = false;
+        ui.separator();
+        ui.label(format!("Pad {} - ajustes", sel + 1));
+        egui::Grid::new("pad_editor").num_columns(2).show(ui, |ui| {
+            ui.label("Attack");
+            changed |= ui.add(egui::Slider::new(&mut p.attack_ms, 0.0..=500.0).suffix(" ms")).changed();
+            ui.end_row();
+            ui.label("Release");
+            changed |= ui.add(egui::Slider::new(&mut p.release_ms, 0.0..=2000.0).suffix(" ms")).changed();
+            ui.end_row();
+            ui.label("Pan");
+            changed |= ui.add(egui::Slider::new(&mut p.pan, -1.0..=1.0)).changed();
+            ui.end_row();
+            ui.label("Tom");
+            changed |= ui.add(egui::Slider::new(&mut p.pitch_st, -12.0..=12.0).suffix(" st")).changed();
+            ui.end_row();
+            ui.label("EQ graves / médios / agudos");
+            ui.horizontal(|ui| {
+                changed |= ui.add(egui::Slider::new(&mut p.eq_low_db, -12.0..=12.0).suffix(" dB")).changed();
+                changed |= ui.add(egui::Slider::new(&mut p.eq_mid_db, -12.0..=12.0).suffix(" dB")).changed();
+                changed |= ui.add(egui::Slider::new(&mut p.eq_high_db, -12.0..=12.0).suffix(" dB")).changed();
+            });
+            ui.end_row();
+        });
+        if changed {
+            self.shared.set_pad_params(sel, p);
+        }
+
+        // Stretch só deste pad, com o mesmo algoritmo e duração do painel geral.
+        let beats = if self.stretch_preset == PRESETS.len() {
+            stretch::custom_beats(self.custom_bars, self.custom_beats)
+        } else {
+            PRESETS[self.stretch_preset].1
+        };
+        ui.horizontal(|ui| {
+            if ui.button("Esticar este pad").clicked() {
+                self.apply_slice_stretch(&bank, sel, beats);
+            }
+        });
+    }
+
+    /// Estica só o slice `idx` para `beats` batidas. Thread própria.
+    fn apply_slice_stretch(&self, bank: &Arc<SampleBank>, idx: usize, beats: f64) {
+        let bpm = self.shared.host_bpm().or(self.shared.sample_bpm()).unwrap_or(120.0);
+        let target = stretch::target_frames(beats, bpm, bank.sample_rate);
+        if target == 0 {
+            self.shared.set_status("duracao invalida");
+            return;
+        }
+        let markers = slicer::markers_from_slices(&bank.slices);
+        let samples = bank.samples.clone();
+        let (channels, sr, algo) = (bank.channels, bank.sample_rate, self.stretch_algo);
+        let shared = self.shared.clone();
+        self.shared.set_status("esticando pad...");
+        std::thread::spawn(move || {
+            match stretch::stretch_slice(&samples[..], channels, sr, &markers, idx, algo, target) {
+                Some(edited) => {
+                    shared.replace_audio(edited.samples, &edited.markers, None);
+                    shared.set_status("pad esticado");
+                }
+                None => shared.set_status("nao foi possivel esticar este pad"),
+            }
+        });
+    }
+
     fn draw_settings(&mut self, ui: &mut Ui) {
         let mut st = self.shared.settings();
         let before = st;
@@ -736,6 +809,7 @@ impl EditorState {
         }
 
         ui.add_space(8.0);
+        self.draw_pad_editor(ui);
         if let (Some(bank), Some(sel)) = (&self.bank, self.selected) {
             if let Some(sl) = bank.slices.get(sel) {
                 ui.label(format!(
