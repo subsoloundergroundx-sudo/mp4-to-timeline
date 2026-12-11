@@ -242,6 +242,35 @@ impl EditorState {
                 ui.weak(format!("build {} - {}", updater::build_id(), updater::status()));
             });
         });
+        // Pop-up de novidades da versão que vai substituir a atual.
+        if let Some((ver, notes)) = updater::pending_notes() {
+            let mut open = true;
+            egui::Window::new(format!("Novidades da versão {ver}"))
+                .id(egui::Id::new("mp4tt_update_notes"))
+                .open(&mut open)
+                .collapsible(false)
+                .resizable(true)
+                .default_width(440.0)
+                .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+                .show(ui.ctx(), |ui| {
+                    ui.label(format!(
+                        "Versão atual: {} -> nova: {ver}",
+                        updater::build_id()
+                    ));
+                    ui.weak(updater::status());
+                    ui.separator();
+                    egui::ScrollArea::vertical().max_height(280.0).show(ui, |ui| {
+                        ui.label(&notes);
+                    });
+                    ui.separator();
+                    if ui.button("OK").clicked() {
+                        updater::dismiss_notes();
+                    }
+                });
+            if !open {
+                updater::dismiss_notes();
+            }
+        }
     }
 
     fn draw_bpm_row(&mut self, ui: &mut Ui) {

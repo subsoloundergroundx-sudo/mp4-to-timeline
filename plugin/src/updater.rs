@@ -17,6 +17,31 @@ const VST3_PATH: &str =
     r"C:\Program Files\Common Files\VST3\MP4ToTimeline.vst3\Contents\x86_64-win\MP4ToTimeline.vst3";
 
 static STATUS: Mutex<String> = Mutex::new(String::new());
+/// Novidades da versão nova (build, texto do notes.txt), até o usuário fechar o pop-up.
+static NOTES: Mutex<Option<(u64, String)>> = Mutex::new(None);
+
+/// Notas da atualização encontrada, se o pop-up ainda não foi fechado.
+pub fn pending_notes() -> Option<(u64, String)> {
+    NOTES.lock().ok().and_then(|n| n.clone())
+}
+
+pub fn dismiss_notes() {
+    if let Ok(mut n) = NOTES.lock() {
+        *n = None;
+    }
+}
+
+/// Baixa o notes.txt do release (o CI escreve os commits desde a build anterior).
+fn fetch_notes() -> String {
+    curl()
+        .arg(release_url("notes.txt"))
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "Sem descrição para esta versão.".into())
+}
 
 pub fn build_id() -> u64 {
     option_env!("BUILD_ID").and_then(|s| s.trim().parse().ok()).unwrap_or(0)
@@ -84,6 +109,11 @@ fn check(_dll: &Path) -> Result<(), String> {
     if remote <= local {
         set_status(format!("versao {local} (atualizada)"));
         return Ok(());
+    }
+
+    // Pop-up de novidades: aparece assim que a versão nova é encontrada.
+    if let Ok(mut n) = NOTES.lock() {
+        *n = Some((remote, fetch_notes()));
     }
 
     let target = PathBuf::from(VST3_PATH);

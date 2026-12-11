@@ -29,6 +29,8 @@ jobs:
     needs: logic-tests
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: dtolnay/rust-toolchain@stable
 
       - name: Download FFmpeg 9.1 (Windows static build)
@@ -90,9 +92,21 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           Set-Content -NoNewline -Path version.txt -Value "${{ github.run_number }}"
+          # Novidades: commits desde a release "latest" anterior (o plugin mostra isso no pop-up).
+          $prev = gh release view latest --json targetCommitish -q .targetCommitish 2>$null
+          $global:LASTEXITCODE = 0
+          git cat-file -e "$prev^{commit}" 2>$null
+          if ($prev -and $LASTEXITCODE -eq 0) {
+            $log = git log "$prev..${{ github.sha }}" --no-merges --pretty=format:"- %s"
+          } else {
+            $log = git log -n 5 --no-merges --pretty=format:"- %s" ${{ github.sha }}
+          }
+          $global:LASTEXITCODE = 0
+          if (-not $log) { $log = "Ajustes gerais e correções." }
+          Set-Content -Path notes.txt -Value $log -Encoding utf8
           gh release delete latest --cleanup-tag --yes 2>$null
           $global:LASTEXITCODE = 0
-          gh release create latest "dist/release/MP4ToTimeline.vst3" "dist/MP4ToTimeline-Setup.exe" version.txt --title "Latest build" --notes "Auto-update build ${{ github.run_number }}" --target "${{ github.sha }}"
+          gh release create latest "dist/release/MP4ToTimeline.vst3" "dist/MP4ToTimeline-Setup.exe" version.txt notes.txt --title "Latest build" --notes "Auto-update build ${{ github.run_number }}" --target "${{ github.sha }}"
 
   # App Android (pasta android/): descobre o plugin na Wi-Fi, pareia e envia
   # o MP4 pelo menu "Compartilhar com...". Build debug, sem assinatura.
