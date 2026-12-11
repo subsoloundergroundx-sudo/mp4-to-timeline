@@ -63,6 +63,7 @@ pub struct EditorState {
     stretch_preset: usize,
     custom_bars: u32,
     custom_beats: f64,
+    stretch_popup_open: bool,
 }
 
 impl EditorState {
@@ -89,6 +90,7 @@ impl EditorState {
             stretch_preset: 2,
             custom_bars: 1,
             custom_beats: 0.0,
+            stretch_popup_open: false,
         }
     }
 
@@ -646,7 +648,23 @@ impl EditorState {
     fn draw_stretch(&mut self, ui: &mut Ui) {
         let Some(bank) = self.bank.clone() else { return };
         ui.separator();
-        ui.label("Esticar ao tempo");
+        ui.horizontal(|ui| {
+            ui.label("Esticar ao tempo");
+            if ui.button("Stretch...").clicked() {
+                self.stretch_popup_open = true;
+            }
+        });
+        // Pop-up com algoritmos, durações e Esticar/Desfazer.
+        let mut open = self.stretch_popup_open;
+        egui::Window::new("Esticar ao tempo")
+            .open(&mut open)
+            .resizable(false)
+            .collapsible(false)
+            .show(ui.ctx(), |ui| self.stretch_controls(ui, &bank));
+        self.stretch_popup_open = open;
+    }
+
+    fn stretch_controls(&mut self, ui: &mut Ui, bank: &Arc<SampleBank>) {
         ui.horizontal(|ui| {
             egui::ComboBox::from_id_salt("stretch_algo")
                 .selected_text(self.stretch_algo.name())
@@ -681,7 +699,7 @@ impl EditorState {
         };
         ui.horizontal(|ui| {
             if ui.button("Esticar").clicked() {
-                self.apply_stretch(&bank, beats);
+                self.apply_stretch(bank, beats);
             }
             if self.shared.can_undo() && ui.button("Desfazer").clicked() {
                 self.shared.undo_audio();

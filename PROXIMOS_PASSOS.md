@@ -16,7 +16,7 @@ Estado verificado: `cargo check --workspace` passa; `cargo test -p mp4_to_timeli
 ## O que falta
 1. **Confirmar no celular** a aba Áudio e o envio de WAV/MP3/M4A (depende do build do APK).
 2. **Confirmar o APK assinado** no release `latest` após o build do commit de Android desta etapa.
-3. **Popup de algoritmo e duração** (opcional): hoje é combo e botões. Só mudar se pedido.
+3. ~~Popup de algoritmo e duração~~: feito. Botão "Stretch..." abre uma janela com algoritmos, 7 presets + Custom, Esticar e Desfazer.
 
 ## Limites conhecidos
 - O atualizador troca arquivos em `C:\Program Files\...`, que exige permissão de administrador.
