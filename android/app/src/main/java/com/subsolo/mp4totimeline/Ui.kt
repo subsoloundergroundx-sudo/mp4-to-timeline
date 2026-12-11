@@ -23,6 +23,9 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -108,6 +111,16 @@ fun AppScreen(a: ShareActivity) {
                 IosCard {
                     Text("Nova versão disponível", fontWeight = FontWeight.SemiBold)
                     Spacer(Modifier.height(10.dp))
+                    a.updateNotes?.let { notes ->
+                        Text(
+                            notes,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier
+                                .heightIn(max = 200.dp)
+                                .verticalScroll(rememberScrollState())
+                        )
+                        Spacer(Modifier.height(10.dp))
+                    }
                     IosButton(
                         text = if (a.updating) "Baixando..." else "Atualizar",
                         enabled = !a.updating

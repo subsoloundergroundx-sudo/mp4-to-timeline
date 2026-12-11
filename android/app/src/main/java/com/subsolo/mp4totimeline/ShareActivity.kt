@@ -41,6 +41,7 @@ class ShareActivity : ComponentActivity() {
     var videos by mutableStateOf<List<VideoItem>>(emptyList())
     var audio by mutableStateOf<List<VideoItem>>(emptyList())
     var updateBuild by mutableStateOf<Long?>(null)
+    var updateNotes by mutableStateOf<String?>(null)
     var updating by mutableStateOf(false)
     /** Onda de cada pad (0..255 por coluna), vinda do plugin pelo PEAKS. */
     var padPeaks by mutableStateOf<List<IntArray>>(emptyList())
@@ -255,7 +256,11 @@ class ShareActivity : ComponentActivity() {
         io.execute {
             val remote = AppUpdater.remoteBuild() ?: return@execute
             val mine = AppUpdater.installedBuild(applicationContext)
-            ui.post { updateBuild = if (remote > mine) remote else null }
+            val notes = if (remote > mine) AppUpdater.fetchNotes() else null
+            ui.post {
+                updateBuild = if (remote > mine) remote else null
+                updateNotes = notes
+            }
         }
     }
 

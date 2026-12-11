@@ -54,6 +54,20 @@ object AppUpdater {
         }
     }
 
+    /** Novidades da versao publicada (notes.txt do release). Null se nao deu para consultar. */
+    fun fetchNotes(): String? {
+        return try {
+            val c = (URL(BASE + "notes.txt").openConnection() as HttpURLConnection).apply {
+                connectTimeout = 6000
+                readTimeout = 6000
+            }
+            if (c.responseCode != 200) null
+            else c.inputStream.bufferedReader().use { it.readText().trim().ifEmpty { null } }
+        } catch (e: Exception) {
+            null
+        }
+    }
+
     fun canInstall(ctx: Context): Boolean = ctx.packageManager.canRequestPackageInstalls()
 
     /** Tela de permissao "instalar apps desconhecidos" deste app. */
