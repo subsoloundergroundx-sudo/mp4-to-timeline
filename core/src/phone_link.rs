@@ -21,6 +21,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 pub const MAGIC: &str = "MP4TT1";
 pub const DEFAULT_TCP_PORT: u16 = 47653;
 pub const DEFAULT_UDP_PORT: u16 = 47654;
+/// Canal de toques dos pads (UDP, sem confirmação: latência mínima).
+pub const DEFAULT_PAD_PORT: u16 = 47655;
+/// Recebe (pad, ligado?) do celular. Chamado na thread do canal de toques.
+pub type PadHandler = std::sync::Arc<dyn Fn(u8, bool) + Send + Sync>;
 const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 const MAX_PAIR_FAILS: u32 = 5;
 
@@ -41,6 +45,7 @@ struct Inner {
     fails: Mutex<u32>,
     tokens: Mutex<Vec<(String, String)>>,
     received: Mutex<Vec<PathBuf>>,
+    pad_handler: Mutex<Option<PadHandler>>,
     status: Mutex<String>,
 }
 
@@ -269,6 +274,7 @@ impl PhoneLink {
             fails: Mutex::new(0),
             tokens: Mutex::new(Vec::new()),
             received: Mutex::new(Vec::new()),
+            pad_handler: Mutex::new(None),
             status: Mutex::new(if udp.is_some() { "aguardando celular".into() } else { "descoberta indisponivel (porta UDP ocupada)".into() }),
         });
         inner.load_tokens();
@@ -296,7 +302,35 @@ impl PhoneLink {
             });
         }
 
+        // Toques dos pads: "P <token> <pad> <1|0>" em UDP. Sem resposta, sem fila:
+        // o pacote vai direto ao handler. Token inválido é descartado.
+        if let Ok(pad_sock) = UdpSocket::bind(("0.0.0.0", DEFAULT_PAD_PORT)) {
+            let pads = inner.clone();
+            std::thread::spawn(move || {
+                let mut buf = [0u8; 96];
+                while let Ok((n, _from)) = pad_sock.recv_from(&mut buf) {
+                    let text = String::from_utf8_lossy(&buf[..n]);
+                    let parts: Vec<&str> = text.trim().split(' ').collect();
+                    if parts.len() != 4 || parts[0] != "P" || !pads.token_ok(parts[1]) {
+                        continue;
+                    }
+                    let (Ok(idx), on) = (parts[2].parse::<u8>(), parts[3] == "1") else { continue };
+                    let handler = pads.pad_handler.lock().ok().and_then(|g| g.clone());
+                    if let Some(h) = handler {
+                        h(idx, on);
+                    }
+                }
+            });
+        }
+
         Ok(PhoneLink { inner })
+    }
+
+    /// Liga os toques do celular a uma função (ex.: `Shared::pad_press`).
+    pub fn set_pad_handler(&self, h: PadHandler) {
+        if let Ok(mut g) = self.inner.pad_handler.lock() {
+            *g = Some(h);
+        }
     }
 
     pub fn code(&self) -> String {

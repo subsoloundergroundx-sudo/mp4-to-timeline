@@ -74,6 +74,18 @@ impl Default for Mp4ToTimeline {
     fn default() -> Self {
         let persist = Arc::new(Mutex::new(PersistState::default()));
         let shared = Shared::new(persist.clone());
+        // Toques dos pads vindos do celular (UDP) vão direto para a thread de áudio.
+        if let Some(l) = link() {
+            let sh = shared.clone();
+            l.set_pad_handler(std::sync::Arc::new(move |idx: u8, on: bool| {
+                let key = mp4_to_timeline_core::sampler::BASE_NOTE.saturating_add(idx);
+                if on {
+                    sh.pad_press(key);
+                } else {
+                    sh.pad_release(key);
+                }
+            }));
+        }
         Self {
             params: Arc::new(PluginParams { state: persist }),
             window_state: EguiEditorState::from_size(LogicalSize::new(980.0, 700.0), 1.0),
