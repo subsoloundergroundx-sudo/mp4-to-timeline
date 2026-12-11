@@ -68,6 +68,10 @@ pub struct EditorState {
     selected: Option<usize>,
     page: usize,
     pad_pressed: Vec<bool>,
+    /// Modo "reordenar pads": arrastar um pad para outro troca os dois de lugar.
+    reorder_mode: bool,
+    /// Posição do pad que começou a ser arrastado.
+    drag_from: Option<usize>,
     key_held: Vec<bool>,
     learning: Option<usize>,
     wave_audition: Option<usize>,
@@ -97,6 +101,8 @@ impl EditorState {
             selected: None,
             page: 0,
             pad_pressed: vec![false; PAD_COUNT],
+            reorder_mode: false,
+            drag_from: None,
             key_held: vec![false; PAD_COUNT],
             learning: None,
             wave_audition: None,
@@ -232,6 +238,8 @@ impl EditorState {
                 }
             }
             ui.menu_button("Layout", |ui| {
+                ui.checkbox(&mut self.reorder_mode, "Reordenar pads (arrastar)");
+                ui.separator();
                 for (key, label) in [("wave", "Waveform"), ("ajustes", "Ajustes e stretch"), ("editor", "Editor de pad"), ("pads", "Pads")] {
                     let mut vis = self.shared.module_visible(key);
                     if ui.checkbox(&mut vis, label).changed() {
@@ -610,10 +618,25 @@ impl EditorState {
             ui.horizontal(|ui| {
                 for col in 0..3 {
                     let idx = self.page * PER_PAGE + (2 - row) * 3 + col; // pad 1 embaixo à esquerda
-                    let (rect, resp) = ui.allocate_exact_size(Vec2::new(84.0, 70.0), Sense::click());
-                    let exists = idx < n_slices;
+                    let (rect, resp) = ui.allocate_exact_size(Vec2::new(84.0, 70.0), Sense::click_and_drag());
+                    // `idx` é a posição na tela; `s` é o slice que está nela agora.
+                    let s = self.shared.slice_for_pos(idx);
+                    let exists = s < n_slices;
+                    if self.reorder_mode {
+                        if resp.drag_started() {
+                            self.drag_from = Some(idx);
+                        }
+                        let released = ui.input(|i| i.pointer.any_released());
+                        let over = ui.input(|i| i.pointer.interact_pos()).map(|p| rect.contains(p)).unwrap_or(false);
+                        if let Some(from) = self.drag_from {
+                            if released && over && from != idx {
+                                self.shared.swap_pad_positions(from, idx);
+                                self.drag_from = None;
+                            }
+                        }
+                    }
                     let learning = self.learning == Some(idx);
-                    let mouse = exists && resp.is_pointer_button_down_on();
+                    let mouse = exists && !self.reorder_mode && resp.is_pointer_button_down_on();
                     let pressed = mouse || (exists && self.key_held[idx]);
                     if exists && resp.secondary_clicked() {
                         self.learning = Some(idx);
@@ -624,10 +647,10 @@ impl EditorState {
                         ACCENT
                     } else if learning {
                         Color32::from_rgb(120, 80, 30)
-                    } else if exists && self.selected != Some(idx) && self.shared.pad_color(idx).is_some() {
-                        let [r, g, b] = self.shared.pad_color(idx).unwrap_or([45, 55, 65]);
+                    } else if self.selected != Some(s) && self.shared.pad_color(s).is_some() {
+                        let [r, g, b] = self.shared.pad_color(s).unwrap_or([45, 55, 65]);
                         Color32::from_rgb(r, g, b)
-                    } else if self.selected == Some(idx) {
+                    } else if self.selected == Some(s) {
                         Color32::from_rgb(52, 92, 112)
                     } else if resp.hovered() {
                         Color32::from_rgb(62, 74, 86)
@@ -638,7 +661,7 @@ impl EditorState {
                     painter.rect_filled(rect, 8.0, fill);
                     if exists {
                         let dark = pressed;
-                        if let Some(peaks) = self.pad_peaks.get(idx) {
+                        if let Some(peaks) = self.pad_peaks.get(s) {
                             let mid = rect.center().y + 6.0;
                             let h = (rect.height() - 28.0) / 2.0;
                             let step = (rect.width() - 12.0) / PAD_COLUMNS as f32;
@@ -670,7 +693,7 @@ impl EditorState {
                         self.pad_pressed[idx] = mouse;
                         let key = BASE_NOTE + idx as u8;
                         if mouse {
-                            self.selected = Some(idx);
+                            self.selected = Some(s);
                             self.shared.pad_press(key);
                         } else {
                             self.shared.pad_release(key);
@@ -707,13 +730,13 @@ impl EditorState {
                 continue;
             }
             let Some(idx) = keys.iter().position(|k| !k.is_empty() && k == key.name()) else { continue };
-            if idx >= n_slices || repeat {
+            if self.shared.slice_for_pos(idx) >= n_slices || repeat {
                 continue;
             }
             let note = BASE_NOTE + idx as u8;
             if pressed && !self.key_held[idx] {
                 self.key_held[idx] = true;
-                self.selected = Some(idx);
+                self.selected = Some(self.shared.slice_for_pos(idx));
                 self.shared.pad_press(note);
             } else if !pressed && self.key_held[idx] {
                 self.key_held[idx] = false;

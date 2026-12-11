@@ -55,6 +55,8 @@ pub struct PersistState {
     pub pad_insert: Vec<u8>,
     /// Módulos escondidos no layout: "wave", "ajustes", "editor", "pads".
     pub layout_hidden: Vec<String>,
+    /// Ordem dos pads na tela: posição -> slice. Vazio = ordem original.
+    pub pad_order: Vec<usize>,
 }
 
 /// Estado anterior ao último stretch (um nível de desfazer).
@@ -376,6 +378,33 @@ impl Shared {
         p.pad_insert.resize(PAD_COUNT, 0);
         p.pad_insert[idx] = v.min(125);
     }
+    // ---------- ordem dos pads (posição na tela -> slice) ----------
+    /// Ordem atual: posição -> slice (identidade se nunca foi reordenado).
+    pub fn pad_order(&self) -> Vec<usize> {
+        let o = self.lock_persist().pad_order.clone();
+        if o.len() == PAD_COUNT { o } else { (0..PAD_COUNT).collect() }
+    }
+    /// Slice que está na posição `pos` da tela.
+    pub fn slice_for_pos(&self, pos: usize) -> usize {
+        self.pad_order().get(pos).copied().unwrap_or(pos)
+    }
+    /// Troca de lugar dois pads na tela (o som vai junto).
+    pub fn swap_pad_positions(&self, a: usize, b: usize) {
+        if a >= PAD_COUNT || b >= PAD_COUNT {
+            return;
+        }
+        let mut o = self.pad_order();
+        o.swap(a, b);
+        self.lock_persist().pad_order = o;
+    }
+    /// Tecla (nota) de uma posição -> nota do slice que está ali.
+    pub fn remap_key(&self, key: u8) -> u8 {
+        match key.checked_sub(BASE_NOTE).map(|i| i as usize).filter(|&i| i < PAD_COUNT) {
+            Some(pos) => BASE_NOTE + self.slice_for_pos(pos) as u8,
+            None => key,
+        }
+    }
+
     pub fn pad_keys(&self) -> Vec<String> {
         const DEFAULT: [&str; 9] = ["Z", "X", "C", "A", "S", "D", "Q", "W", "E"];
         let mut keys = self.lock_persist().pad_keys.clone();
@@ -417,7 +446,7 @@ impl Shared {
     /// Esvazia os pedidos de pad. `f(key, apertou)`.
     pub fn drain_pads(&self, mut f: impl FnMut(u8, bool)) {
         for i in 0..PAD_COUNT {
-            let key = BASE_NOTE + i as u8;
+            let key = self.remap_key(BASE_NOTE + i as u8);
             if self.pad_down[i].swap(false, Ordering::Acquire) {
                 f(key, true);
             }

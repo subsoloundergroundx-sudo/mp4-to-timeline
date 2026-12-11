@@ -264,12 +264,12 @@ impl Plugin for Mp4ToTimeline {
             match event {
                 NoteEvent::NoteOn { key, velocity, .. } => {
                     if let Some(k) = key.number() {
-                        sampler.note_on(bank, k, velocity, host_sr, &params);
+                        sampler.note_on(bank, self.shared.remap_key(k), velocity, host_sr, &params);
                     }
                 }
                 NoteEvent::NoteOff { key, .. } => {
                     if let Some(k) = key.number() {
-                        sampler.note_off(k, &params);
+                        sampler.note_off(self.shared.remap_key(k), &params);
                     }
                 }
                 _ => {}
