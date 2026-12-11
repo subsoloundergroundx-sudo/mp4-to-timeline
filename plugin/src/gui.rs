@@ -167,6 +167,10 @@ impl EditorState {
             ui.ctx().set_zoom_factor(scale);
         }
         self.sync_bank();
+        // Ctrl+S: o layout já fica salvo no projeto; o atalho confirma isso na barra de status.
+        if ui.ctx().input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::S)) {
+            self.shared.set_status("Layout salvo no projeto.");
+        }
         egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
             self.draw_top_bar(ui, plugin_dir);
             ui.add_space(4.0);
@@ -190,14 +194,18 @@ impl EditorState {
                     ui.add_space(4.0);
                     ui.group(|ui| {
                         ui.set_width(wave_w);
-                        self.draw_settings(ui);
-                        self.draw_stretch(ui);
+                        if self.shared.module_visible("ajustes") {
+                            self.draw_settings(ui);
+                            self.draw_stretch(ui);
+                        }
                     });
                 });
                 ui.add_space(6.0);
-                ui.group(|ui| {
-                    ui.vertical(|ui| self.draw_pads(ui));
-                });
+                if self.shared.module_visible("pads") {
+                    ui.group(|ui| {
+                        ui.vertical(|ui| self.draw_pads(ui));
+                    });
+                }
             });
         });
         // Status, BPM do host e carregamento chegam de outras threads.
@@ -223,6 +231,14 @@ impl EditorState {
                     reveal_in_explorer(Path::new(&wav));
                 }
             }
+            ui.menu_button("Layout", |ui| {
+                for (key, label) in [("wave", "Waveform"), ("ajustes", "Ajustes e stretch"), ("editor", "Editor de pad"), ("pads", "Pads")] {
+                    let mut vis = self.shared.module_visible(key);
+                    if ui.checkbox(&mut vis, label).changed() {
+                        self.shared.set_module_visible(key, vis);
+                    }
+                }
+            });
             let status = self.shared.status();
             if status.starts_with("Erro") || status.starts_with("Não") {
                 ui.colored_label(Color32::from_rgb(255, 120, 100), status);
@@ -854,6 +870,12 @@ impl EditorState {
 
     /// Mini-editor do pad selecionado: attack, release, pan, tom, EQ de 3 bandas
     /// e stretch só deste slice. Mudanças vão direto para a thread de áudio.
+    fn draw_pad_editor_if_visible(&mut self, ui: &mut Ui) {
+        if self.shared.module_visible("editor") {
+            self.draw_pad_editor(ui);
+        }
+    }
+
     fn draw_pad_editor(&mut self, ui: &mut Ui) {
         ui.separator();
         // Sempre mostra o bloco do editor, com uma dica quando não há nada para editar.
@@ -998,7 +1020,7 @@ impl EditorState {
         }
 
         ui.add_space(8.0);
-        self.draw_pad_editor(ui);
+        self.draw_pad_editor_if_visible(ui);
         if let (Some(bank), Some(sel)) = (&self.bank, self.selected) {
             if let Some(sl) = bank.slices.get(sel) {
                 ui.label(format!(

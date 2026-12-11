@@ -53,6 +53,8 @@ pub struct PersistState {
     pub pad_color: Vec<Option<[u8; 3]>>,
     /// Número de insert do mixer guardado para cada pad (0 = nenhum).
     pub pad_insert: Vec<u8>,
+    /// Módulos escondidos no layout: "wave", "ajustes", "editor", "pads".
+    pub layout_hidden: Vec<String>,
 }
 
 /// Estado anterior ao último stretch (um nível de desfazer).
@@ -328,6 +330,18 @@ impl Shared {
     }
 
     // ---------- escala da interface ----------
+    /// Módulo visível no layout (padrão: todos).
+    pub fn module_visible(&self, name: &str) -> bool {
+        !self.lock_persist().layout_hidden.iter().any(|m| m == name)
+    }
+    /// Mostra ou esconde um módulo do layout (fica salvo no projeto).
+    pub fn set_module_visible(&self, name: &str, visible: bool) {
+        let mut p = self.lock_persist();
+        p.layout_hidden.retain(|m| m != name);
+        if !visible {
+            p.layout_hidden.push(name.to_string());
+        }
+    }
     pub fn ui_scale(&self) -> f32 {
         let s = self.lock_persist().ui_scale;
         if s > 0.0 { s.clamp(0.6, 2.5) } else { 1.0 }
