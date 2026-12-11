@@ -31,6 +31,28 @@ use std::sync::{Arc, Mutex};
 /// Receptor Celular->PC (iniciado uma vez por processo, quando o primeiro editor abre).
 static LINK: std::sync::OnceLock<Option<phone_link::PhoneLink>> = std::sync::OnceLock::new();
 
+/// Grava pânicos (com backtrace) em %LOCALAPPDATA%\MP4ToTimeline\crash.log, para achar os crashes.
+static CRASH_HOOK: std::sync::Once = std::sync::Once::new();
+
+fn install_crash_log() {
+    CRASH_HOOK.call_once(|| {
+        let prev = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            let dir = std::env::var_os("LOCALAPPDATA")
+                .map(PathBuf::from)
+                .unwrap_or_else(std::env::temp_dir)
+                .join("MP4ToTimeline");
+            let _ = std::fs::create_dir_all(&dir);
+            let msg = format!("{info}\n{}\n\n", std::backtrace::Backtrace::force_capture());
+            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("crash.log")) {
+                use std::io::Write;
+                let _ = f.write_all(msg.as_bytes());
+            }
+            prev(info);
+        }));
+    });
+}
+
 fn link() -> Option<&'static phone_link::PhoneLink> {
     LINK.get_or_init(|| {
         let base = std::env::var_os("LOCALAPPDATA")
@@ -157,6 +179,7 @@ impl Plugin for Mp4ToTimeline {
     }
 
     fn editor(&mut self, _async_executor: AsyncExecutor<Self>) -> Option<Self::Editor> {
+        install_crash_log();
         static CHECK_ONCE: std::sync::Once = std::sync::Once::new();
         CHECK_ONCE.call_once(updater::spawn_check);
         let _ = link();
