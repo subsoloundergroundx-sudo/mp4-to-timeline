@@ -57,6 +57,8 @@ pub struct PersistState {
     pub layout_hidden: Vec<String>,
     /// Ordem dos pads na tela: posição -> slice. Vazio = ordem original.
     pub pad_order: Vec<usize>,
+    /// Módulos nos slots do layout: [esquerda-cima, esquerda-baixo, direita].
+    pub layout_slots: Vec<String>,
 }
 
 /// Estado anterior ao último stretch (um nível de desfazer).
@@ -377,6 +379,20 @@ impl Shared {
         let mut p = self.lock_persist();
         p.pad_insert.resize(PAD_COUNT, 0);
         p.pad_insert[idx] = v.min(125);
+    }
+    /// Módulos nos slots do layout (padrão: wave | ajustes | pads).
+    pub fn layout_slots(&self) -> Vec<String> {
+        let s = self.lock_persist().layout_slots.clone();
+        if s.len() == 3 { s } else { vec!["wave".into(), "ajustes".into(), "pads".into()] }
+    }
+    /// Troca dois módulos de slot (o que estava em `a` vai para `b` e vice-versa).
+    pub fn swap_layout_slots(&self, a: usize, b: usize) {
+        if a >= 3 || b >= 3 {
+            return;
+        }
+        let mut s = self.layout_slots();
+        s.swap(a, b);
+        self.lock_persist().layout_slots = s;
     }
     // ---------- ordem dos pads (posição na tela -> slice) ----------
     /// Ordem atual: posição -> slice (identidade se nunca foi reordenado).

@@ -70,6 +70,10 @@ pub struct EditorState {
     pad_pressed: Vec<bool>,
     /// Modo "reordenar pads": arrastar um pad para outro troca os dois de lugar.
     reorder_mode: bool,
+    /// Modo "editar layout": arrastar um módulo para outro troca os dois de lugar.
+    layout_edit: bool,
+    /// Slot de onde começou o arraste de um módulo.
+    drag_slot: Option<usize>,
     /// Posição do pad que começou a ser arrastado.
     drag_from: Option<usize>,
     key_held: Vec<bool>,
@@ -102,6 +106,8 @@ impl EditorState {
             page: 0,
             pad_pressed: vec![false; PAD_COUNT],
             reorder_mode: false,
+            layout_edit: false,
+            drag_slot: None,
             drag_from: None,
             key_held: vec![false; PAD_COUNT],
             learning: None,
@@ -190,33 +196,69 @@ impl EditorState {
 
             ui.horizontal_top(|ui| {
                 let wave_w = (ui.available_width() - 300.0).max(380.0);
+                let slots = self.shared.layout_slots();
                 ui.vertical(|ui| {
-                    ui.group(|ui| {
-                        ui.set_width(wave_w);
-                        let (rect, _) = ui.allocate_exact_size(Vec2::new(wave_w - 16.0, 210.0), Sense::hover());
-                        self.draw_waveform(ui, rect);
-                        ui.weak("Duplo clique: novo marcador | botão direito no marcador: apagar | roda: zoom | Shift+roda: mover");
-                    });
-                    ui.add_space(4.0);
-                    ui.group(|ui| {
-                        ui.set_width(wave_w);
-                        if self.shared.module_visible("ajustes") {
-                            self.draw_settings(ui);
-                            self.draw_stretch(ui);
-                        }
-                    });
+                    for slot in 0..2 {
+                        self.draw_module_slot(ui, &slots[slot], wave_w, slot);
+                        ui.add_space(4.0);
+                    }
                 });
                 ui.add_space(6.0);
-                if self.shared.module_visible("pads") {
-                    ui.group(|ui| {
-                        ui.vertical(|ui| self.draw_pads(ui));
-                    });
-                }
+                self.draw_module_slot(ui, &slots[2], 0.0, 2);
             });
         });
         // Status, BPM do host e carregamento chegam de outras threads.
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
     }
+    /// Desenha o módulo que ocupa um slot do layout ("wave", "ajustes" ou "pads").
+    /// Em modo de edição, arrastar um slot e soltar em outro troca os dois.
+    fn draw_module_slot(&mut self, ui: &mut Ui, name: &str, width: f32, slot: usize) {
+        if !self.shared.module_visible(name) {
+            return;
+        }
+        let resp = ui
+            .group(|ui| {
+                if width > 0.0 {
+                    ui.set_width(width);
+                }
+                match name {
+                    "wave" => {
+                        let w = if width > 0.0 { width } else { 380.0 };
+                        let (rect, _) = ui.allocate_exact_size(Vec2::new(w - 16.0, 210.0), Sense::hover());
+                        self.draw_waveform(ui, rect);
+                        ui.weak("Duplo clique: novo marcador | botão direito no marcador: apagar | roda: zoom | Shift+roda: mover");
+                    }
+                    "ajustes" => {
+                        self.draw_settings(ui);
+                        self.draw_stretch(ui);
+                    }
+                    _ => {
+                        ui.vertical(|ui| self.draw_pads(ui));
+                    }
+                }
+            })
+            .response;
+
+        if self.layout_edit {
+            ui.painter().rect_stroke(resp.rect, 6.0, Stroke::new(2.0, ACCENT), egui::StrokeKind::Outside);
+            let r = ui.interact(resp.rect, ui.id().with(("slot", slot)), Sense::drag());
+            if r.drag_started() {
+                self.drag_slot = Some(slot);
+            }
+            let released = ui.input(|i| i.pointer.any_released());
+            let over = ui.input(|i| i.pointer.interact_pos()).map(|p| resp.rect.contains(p)).unwrap_or(false);
+            if let Some(from) = self.drag_slot {
+                if released && over && from != slot {
+                    self.shared.swap_layout_slots(from, slot);
+                    self.drag_slot = None;
+                }
+            }
+            if released {
+                self.drag_slot = None;
+            }
+        }
+    }
+
     fn draw_top_bar(&mut self, ui: &mut Ui, plugin_dir: &Path) {
         ui.horizontal(|ui| {
             if ui.button("Abrir arquivo...").clicked() {
@@ -239,6 +281,7 @@ impl EditorState {
             }
             ui.menu_button("Layout", |ui| {
                 ui.checkbox(&mut self.reorder_mode, "Reordenar pads (arrastar)");
+                ui.checkbox(&mut self.layout_edit, "Editar layout (arrastar módulos)");
                 ui.separator();
                 for (key, label) in [("wave", "Waveform"), ("ajustes", "Ajustes e stretch"), ("editor", "Editor de pad"), ("pads", "Pads")] {
                     let mut vis = self.shared.module_visible(key);
