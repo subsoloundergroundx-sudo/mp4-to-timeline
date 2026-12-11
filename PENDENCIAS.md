@@ -51,3 +51,6 @@ Testar (a) primeiro, porque é o menor.
 - Bug 8 (MIDI out): bloqueado - falta a definicao de VoiceID no nih_plug da versao usada.
 - Item 9 (loop): aguarda resposta do usuario sobre as duas perguntas acima.
 - Item 10 (USB): cabo medido (USB ~1 ms, Wi-Fi ~4 ms). Falta o app mandar pads pelo IP USB e a rota padrao do PC.
+
+## Item novo (pedido pelo usuario)
+- Sample proprio por pad (kick, hi-hat, caixa) arrastado do browser do FL, editavel no pad, como no Koala. Um pad = um timbre (confirmar camadas). Precisa: soltar arquivo no pad, copiar o arquivo para %LOCALAPPDATA%\MP4ToTimeline, voz propria no motor (buffer, volume, attack, release, loop), interface no editor, e roteamento para as saidas do mixer.
