@@ -9,6 +9,7 @@ import android.util.Size
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -53,9 +54,11 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.text.SimpleDateFormat
@@ -164,6 +167,8 @@ private fun PairScreen(a: ShareActivity) {
 /** Painel de pads (3 x 3): cada toque manda "pressionou" e "soltou" ao plugin. */
 @Composable
 private fun PadPanel(a: ShareActivity) {
+    var cellDp by rememberSaveable { mutableStateOf(56f) }
+    val density = LocalDensity.current
     Column(Modifier.fillMaxWidth()) {
         Text("Pads", fontWeight = FontWeight.SemiBold)
         Spacer(Modifier.height(8.dp))
@@ -172,20 +177,35 @@ private fun PadPanel(a: ShareActivity) {
                 for (col in 0 until 3) {
                     // Pad 1 fica embaixo à esquerda, como no plugin.
                     val idx = (2 - row) * 3 + col
-                    PadCell(Modifier.weight(1f)) { down -> a.padTouch(idx, down) }
+                    PadCell(Modifier.weight(1f), cellDp.dp) { down -> a.padTouch(idx, down) }
                 }
             }
             Spacer(Modifier.height(8.dp))
+        }
+        // Alça: arraste para cima/baixo para deixar os pads maiores ou menores.
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(24.dp)
+                .pointerInput(Unit) {
+                    detectDragGestures { change, drag ->
+                        change.consume()
+                        cellDp = (cellDp + drag.y / density.density).coerceIn(40f, 220f)
+                    }
+                },
+            contentAlignment = Alignment.Center
+        ) {
+            Text("---", color = IosGray)
         }
     }
 }
 
 @Composable
-private fun PadCell(modifier: Modifier, onTouch: (Boolean) -> Unit) {
+private fun PadCell(modifier: Modifier, height: Dp, onTouch: (Boolean) -> Unit) {
     var pressed by remember { mutableStateOf(false) }
     Box(
         modifier
-            .height(56.dp)
+            .height(height)
             .clip(RoundedCornerShape(10.dp))
             .background(if (pressed) IosBlue else Color.White)
             .pointerInput(Unit) {
