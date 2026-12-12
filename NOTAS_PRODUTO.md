@@ -22,3 +22,12 @@
 ## Pendências ligadas ao objetivo
 - Confirmar que o plugin recebe o MP4 do celular e converte bem (já existe via Wi-Fi e USB).
 - Rotear os pads para as saídas da mix (multi-saída, ainda não testada no FL Studio).
+
+## Papéis de parede, tema e internet (decidido)
+- Engrenagem abre uma janela de configurações com abas: Tema, Papel de parede, Cor da waveform (HUE).
+- Tema claro (padrão) e escuro. No claro, fontes pretas.
+- Papéis de parede (PNG/JPG, depois GIF) são baixados do GitHub quando há internet, e ficam em cache.
+- Também é possível adicionar uma imagem do Windows, e a escolha fica salva.
+- Atualizações do plugin também são baixadas do GitHub, só com internet.
+- Sem internet: o plugin funciona normalmente com o que já está em cache. Nada é baixado.
+- Configurações ficam salvas no computador (globais), não por projeto.
