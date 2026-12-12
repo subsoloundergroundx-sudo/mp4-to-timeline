@@ -36,6 +36,8 @@ pub struct PadParams {
     pub group: u8,
     /// Loop liga/desliga: toque começa o loop, outro toque para (como o Koala, modo Hold).
     pub loop_on: bool,
+    /// Saida de audio do pad: 0 = geral (principal), 1..=8 = saida extra do plugin.
+    pub out: u8,
 }
 
 impl Default for PadParams {
@@ -54,6 +56,7 @@ impl Default for PadParams {
             eq_kind: [1, 0, 2],
             group: 0,
             loop_on: false,
+            out: 0,
         }
     }
 }
