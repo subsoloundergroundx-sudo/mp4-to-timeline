@@ -922,8 +922,53 @@ impl EditorState {
                     let learning = self.learning == Some(idx);
                     let mouse = exists && !self.reorder_mode && resp.is_pointer_button_down_on();
                     let pressed = mouse || (exists && self.key_held[idx]);
-                    if exists && resp.secondary_clicked() {
-                        self.learning = Some(idx);
+                    if exists {
+                        // Clique direito abre o pop-up do pad: tecla, cor, cut e insert.
+                        let mut want_learn = false;
+                        let mut new_color: Option<Option<[u8; 3]>> = None;
+                        let mut new_group: Option<u8> = None;
+                        let cur_color = self.shared.pad_color(s);
+                        let cur_group = self.shared.pad_params(s).group;
+                        resp.context_menu(|ui| {
+                            if ui.button("Inserir tecla").clicked() {
+                                want_learn = true;
+                                ui.close();
+                            }
+                            ui.menu_button("Cor", |ui| {
+                                let mut c = cur_color.unwrap_or([45, 55, 65]);
+                                if ui.color_edit_button_srgb(&mut c).changed() {
+                                    new_color = Some(Some(c));
+                                }
+                                if ui.button("Padrão").clicked() {
+                                    new_color = Some(None);
+                                    ui.close();
+                                }
+                            });
+                            ui.menu_button("Cut", |ui| {
+                                if ui.selectable_label(cur_group == 0, "Sem cut").clicked() {
+                                    new_group = Some(0);
+                                    ui.close();
+                                }
+                                for g in 1..=6u8 {
+                                    if ui.selectable_label(cur_group == g, format!("Cut {g}")).clicked() {
+                                        new_group = Some(g);
+                                        ui.close();
+                                    }
+                                }
+                            });
+                            ui.add_enabled(false, egui::Button::new("Insert channel mix (em breve)"));
+                        });
+                        if want_learn {
+                            self.learning = Some(idx);
+                        }
+                        if let Some(c) = new_color {
+                            self.shared.set_pad_color(s, c);
+                        }
+                        if let Some(g) = new_group {
+                            let mut p = self.shared.pad_params(s);
+                            p.group = g;
+                            self.shared.set_pad_params(s, p);
+                        }
                     }
                     let fill = if !exists {
                         Color32::from_gray(28)
