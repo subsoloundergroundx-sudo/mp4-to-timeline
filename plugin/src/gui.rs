@@ -9,6 +9,9 @@ use mp4_to_timeline_core::dsp::{PadParams, EQ_HIGH_HZ, EQ_LOW_HZ, EQ_MID_HZ};
 use mp4_to_timeline_core::sampler::{note_name, SampleBank, BASE_NOTE};
 use mp4_to_timeline_core::slicer::{self, MAX_SLICES, MIN_SLICE_FRAMES};
 use mp4_to_timeline_core::stretch::{self, Algo, PRESETS};
+
+/// Tema da interface: false = escuro (padrão), true = claro.
+pub static LIGHT_THEME: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 use std::path::Path;
 use std::sync::Arc;
 
@@ -519,7 +522,14 @@ impl EditorState {
             } else {
                 ui.label(status);
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            // Tema claro/escuro (muda na hora; não fica salvo entre aberturas).
+        let light = LIGHT_THEME.load(std::sync::atomic::Ordering::Relaxed);
+        if ui.button(if light { "Tema: claro" } else { "Tema: escuro" }).clicked() {
+            let next = !light;
+            LIGHT_THEME.store(next, std::sync::atomic::Ordering::Relaxed);
+            ui.ctx().set_visuals(if next { egui::Visuals::light() } else { egui::Visuals::dark() });
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 // Escala: arraste para ajustar o tamanho da interface (DPI).
                 let mut scale = self.shared.ui_scale();
                 if ui
