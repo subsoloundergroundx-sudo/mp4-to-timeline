@@ -261,10 +261,11 @@ impl EditorState {
     }
     /// Cada módulo é um bloco flutuante: arrasta pelo título, redimensiona pelo canto.
     fn draw_blocks(&mut self, ui: &mut Ui) {
-        let blocks: [(&str, &str, [f32; 2], [f32; 2]); 3] = [
+        let blocks: [(&str, &str, [f32; 2], [f32; 2]); 4] = [
             ("wave", "Waveform", [12.0, 150.0], [620.0, 340.0]),
             ("ajustes", "Ajustes e stretch", [650.0, 150.0], [380.0, 520.0]),
             ("pads", "Pads", [12.0, 510.0], [620.0, 300.0]),
+            ("editor", "Editor de pad", [650.0, 690.0], [420.0, 460.0]),
         ];
         for (key, title, pos, size) in blocks {
             if !self.shared.module_visible(key) {
@@ -303,9 +304,13 @@ impl EditorState {
                         self.draw_settings(ui);
                         self.draw_stretch(ui);
                     }
-                    _ => {
+                    "editor" => {
+                        self.draw_pad_editor(ui);
+                    }
+                    _ if key == "pads" => {
                         self.draw_pads(ui);
                     }
+                    _ => {}
                 });
             // Guarda onde o bloco ficou (encaixado na grade) para a próxima vez.
             if let Some(inner) = out {
@@ -1262,7 +1267,6 @@ fn knob(ui: &mut Ui, v: &mut f32, range: std::ops::RangeInclusive<f32>, label: &
         }
 
         ui.add_space(8.0);
-        self.draw_pad_editor_if_visible(ui);
         if let (Some(bank), Some(sel)) = (&self.bank, self.selected) {
             if let Some(sl) = bank.slices.get(sel) {
                 ui.label(format!(
