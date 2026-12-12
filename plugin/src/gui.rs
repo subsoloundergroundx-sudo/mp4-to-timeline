@@ -31,11 +31,28 @@ const EQ_DB: f32 = 12.0;
 /// Aproximação visual da resposta do EQ: shelf nos graves, pico nos médios e
 /// shelf nos agudos. O áudio usa os filtros reais do core; isto só desenha a curva.
 fn eq_curve_db(p: &PadParams, f: f64) -> f32 {
-    let lo = p.eq_low_db as f64 / (1.0 + (f / EQ_LOW_HZ).powi(2));
-    let hi_r = (f / EQ_HIGH_HZ).powi(2);
-    let hi = p.eq_high_db as f64 * hi_r / (1.0 + hi_r);
-    let mid = p.eq_mid_db as f64 * (-0.5 * (f / EQ_MID_HZ).log2().powi(2)).exp();
-    (lo + hi + mid) as f32
+    let mut total = 0.0f64;
+    for i in 0..3 {
+        let f0 = p.eq_freq[i] as f64;
+        let g = match i {
+            0 => p.eq_low_db,
+            1 => p.eq_mid_db,
+            _ => p.eq_high_db,
+        } as f64;
+        total += match p.eq_kind[i] {
+            1 => g / (1.0 + (f / f0).powi(2)),
+            2 => {
+                let r = (f / f0).powi(2);
+                g * r / (1.0 + r)
+            }
+            _ => {
+                let q = if i == 1 { p.eq_q as f64 } else { 0.7 };
+                let x = (f / f0).log2() * q;
+                g * (-2.0 * x * x).exp()
+            }
+        };
+    }
+    total as f32
 }
 const MARKER: Color32 = Color32::from_rgb(255, 170, 60);
 
@@ -914,7 +931,8 @@ impl EditorState {
         painter.add(egui::Shape::line(pts, Stroke::new(1.5, ACCENT)));
 
         let mut changed = false;
-        for (i, freq) in [EQ_LOW_HZ, EQ_MID_HZ, EQ_HIGH_HZ].into_iter().enumerate() {
+        for i in 0..3usize {
+            let mut freq = p.eq_freq[i] as f64;
             let gain = match i {
                 0 => &mut p.eq_low_db,
                 1 => &mut p.eq_mid_db,
@@ -926,9 +944,27 @@ impl EditorState {
             if resp.dragged() {
                 if let Some(pos) = resp.interact_pointer_pos() {
                     *gain = y_to_db(pos.y);
+                    // Arrastar na horizontal muda a frequência (escala log).
+                    let t = ((pos.x - rect.left()) / rect.width()).clamp(0.0, 1.0) as f64;
+                    freq = 2f64.powf(EQ_F_MIN.log2() + t * span).clamp(EQ_F_MIN, EQ_F_MAX);
                     changed = true;
                 }
             }
+            // Clique direito troca o tipo da banda: bell -> shelf graves -> shelf agudos.
+            if resp.secondary_clicked() {
+                p.eq_kind[i] = (p.eq_kind[i] + 1) % 3;
+                changed = true;
+            }
+            // Roda do mouse sobre a banda de médios muda o Q (largura do bell).
+            if resp.hovered() && i == 1 {
+                let dy = ui.input(|inp| inp.smooth_scroll_delta.y);
+                if dy != 0.0 {
+                    p.eq_q = (p.eq_q * (1.0 + dy * 0.002)).clamp(0.2, 12.0);
+                    changed = true;
+                }
+            }
+            p.eq_freq[i] = freq as f32;
+
             if resp.double_clicked() {
                 *gain = 0.0;
                 changed = true;
