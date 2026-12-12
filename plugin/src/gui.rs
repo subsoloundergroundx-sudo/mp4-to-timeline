@@ -1235,11 +1235,20 @@ fn knob(ui: &mut Ui, v: &mut f32, range: std::ops::RangeInclusive<f32>, label: &
         let mut changed = false;
         ui.label(format!("Pad {} - ajustes", sel + 1));
         ui.horizontal(|ui| {
-            ui.label("Insert");
-            let mut ins = self.shared.pad_insert(sel) as u32;
-            if ui.add(egui::DragValue::new(&mut ins).range(0..=125)).changed() {
-                self.shared.set_pad_insert(sel, ins as u8);
-            }
+            ui.label("Saida");
+            let out_label = if p.out == 0 { "Geral".to_string() } else { format!("Saida {}", p.out) };
+            egui::ComboBox::from_id_salt(("pad_out", sel))
+                .selected_text(out_label)
+                .show_ui(ui, |ui| {
+                    for o in 0..=mp4_to_timeline_core::sampler::AUX_OUTS as u8 {
+                        let name = if o == 0 { "Geral".to_string() } else { format!("Saida {o}") };
+                        if ui.selectable_value(&mut p.out, o, name).changed() {
+                            changed = true;
+                        }
+                    }
+                })
+                .response
+                .on_hover_text("Cada saida vira uma porta do plugin no host: ligue-a a um canal do mixer.");
             ui.label("Cor");
             let mut c = self.shared.pad_color(sel).unwrap_or([45, 55, 65]);
             if ui.color_edit_button_srgb(&mut c).changed() {

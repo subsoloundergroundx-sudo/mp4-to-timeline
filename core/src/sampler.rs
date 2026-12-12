@@ -8,6 +8,10 @@ use std::sync::Arc;
 /// Nota MIDI do primeiro slice (36 = C3 no FL Studio, onde 60 = C5).
 pub const BASE_NOTE: u8 = 36;
 pub const MAX_VOICES: usize = 32;
+/// Saidas extras do plugin (alem da principal). Cada pad escolhe uma.
+pub const AUX_OUTS: usize = 8;
+const BUS_COUNT: usize = 1 + AUX_OUTS;
+const DEFAULT_CAP: usize = 4096;
 
 const FADE_IN_FRAMES: f32 = 48.0;
 const END_FADE_FRAMES: f32 = 96.0;
@@ -113,6 +117,8 @@ struct Voice {
     eq_l: Eq3State,
     eq_r: Eq3State,
     group: u8,
+    /// Saida: 0 = principal, 1..=AUX_OUTS = extra.
+    out: u8,
     /// Loop: ao chegar no fim, volta para `start` em vez de parar.
     looping: bool,
     start: usize,
@@ -132,6 +138,7 @@ impl Voice {
         eq_l: Eq3State::ZERO,
         eq_r: Eq3State::ZERO,
         group: 0,
+        out: 0,
         looping: false,
         start: 0,
         src: None,
@@ -180,6 +187,10 @@ pub struct Sampler {
     /// Sample próprio a usar no próximo `note_on_pad` (ver `note_on_own`).
     pending_src: Option<Arc<SampleBank>>,
     serial: u64,
+    /// Buffers por saida (0 = principal), usados por ender_buses.
+    bus_l: Vec<Vec<f32>>,
+    bus_r: Vec<Vec<f32>>,
+    cap: usize,
 }
 
 impl Default for Sampler {
@@ -190,7 +201,14 @@ impl Default for Sampler {
 
 impl Sampler {
     pub fn new() -> Self {
-        Self { voices: [Voice::IDLE; MAX_VOICES], pending_src: None, serial: 0 }
+        Self {
+            voices: [Voice::IDLE; MAX_VOICES],
+            pending_src: None,
+            serial: 0,
+            bus_l: (0..BUS_COUNT).map(|_| vec![0.0; DEFAULT_CAP]).collect(),
+            bus_r: (0..BUS_COUNT).map(|_| vec![0.0; DEFAULT_CAP]).collect(),
+            cap: DEFAULT_CAP,
+        }
     }
 
     pub fn kill_all(&mut self) {
@@ -277,6 +295,7 @@ impl Sampler {
             eq_l: Eq3State::ZERO,
             eq_r: Eq3State::ZERO,
             group: pad.group,
+            out: pad.out.min(AUX_OUTS as u8),
             looping: pad.loop_on,
             start: slice.start,
             src: self.pending_src.take(),
@@ -320,12 +339,53 @@ impl Sampler {
         }
     }
 
+    /// Aloca os buffers das saidas para blocos de ate `max_frames` (chamar fora da thread de audio).
+    pub fn prepare(&mut self, max_frames: usize) {
+        let cap = max_frames.max(DEFAULT_CAP);
+        if cap != self.cap {
+            self.bus_l = (0..BUS_COUNT).map(|_| vec![0.0; cap]).collect();
+            self.bus_r = (0..BUS_COUNT).map(|_| vec![0.0; cap]).collect();
+            self.cap = cap;
+        }
+    }
+
+    /// Maior bloco que `render_buses` aceita de uma vez.
+    pub fn capacity(&self) -> usize {
+        self.cap
+    }
+
+    /// Resultado de `render_buses` para a saida `b` (0 = principal, 1..=AUX_OUTS = extras).
+    pub fn bus(&self, b: usize) -> (&[f32], &[f32]) {
+        let b = b.min(BUS_COUNT - 1);
+        (&self.bus_l[b], &self.bus_r[b])
+    }
+
+    /// Soma tudo (principal + extras) em `out_l`/`out_r` (nao zera antes).
     pub fn render(&mut self, bank: &SampleBank, out_l: &mut [f32], out_r: &mut [f32]) {
-        let ch = bank.channels.max(1);
-        let total = bank.total_frames();
-        let data = &bank.samples;
         let n = out_l.len().min(out_r.len());
-        for v in self.voices.iter_mut().filter(|v| v.active) {
+        let mut pos = 0;
+        while pos < n {
+            let m = (n - pos).min(self.cap);
+            self.render_buses(bank, m);
+            for b in 0..BUS_COUNT {
+                for i in 0..m {
+                    out_l[pos + i] += self.bus_l[b][i];
+                    out_r[pos + i] += self.bus_r[b][i];
+                }
+            }
+            pos += m;
+        }
+    }
+
+    /// Renderiza `frames` (no maximo `capacity()`) separando cada voz na sua saida.
+    pub fn render_buses(&mut self, bank: &SampleBank, frames: usize) {
+        let n = frames.min(self.cap);
+        for b in 0..BUS_COUNT {
+            self.bus_l[b][..n].fill(0.0);
+            self.bus_r[b][..n].fill(0.0);
+        }
+        let Self { voices, bus_l, bus_r, .. } = self;
+        for v in voices.iter_mut().filter(|v| v.active) {
             // Cada voz lê do próprio sample (se tiver) ou do picotado.
             let own = v.src.clone();
             let vb: &SampleBank = own.as_deref().unwrap_or(bank);
@@ -367,8 +427,9 @@ impl Sampler {
                         v.active = false;
                     }
                 }
-                out_l[i] += l * g * v.pan_l;
-                out_r[i] += r * g * v.pan_r;
+                let o = (v.out as usize).min(BUS_COUNT - 1);
+                bus_l[o][i] += l * g * v.pan_l;
+                bus_r[o][i] += r * g * v.pan_r;
                 v.pos += v.rate;
                 v.age += 1.0;
                 if !v.active {
@@ -581,6 +642,24 @@ mod tests {
         let flat = peak(PadParams::default());
         let boosted = peak(PadParams { eq_low_db: 12.0, ..PadParams::default() });
         assert!(boosted > flat * 3.0, "EQ grave +12 dB: {flat} -> {boosted}");
+    }
+
+    #[test]
+    fn each_pad_can_go_to_its_own_output() {
+        let b = bank_const(2000, vec![Slice { start: 0, end: 1000 }, Slice { start: 1000, end: 2000 }]);
+        let mut s = Sampler::new();
+        let vp = VoiceParams::default();
+        s.note_on_pad(&b, BASE_NOTE, 1.0, 48_000.0, &vp, &PadParams::default());
+        s.note_on_pad(&b, BASE_NOTE + 1, 1.0, 48_000.0, &vp, &PadParams { out: 2, ..PadParams::default() });
+        s.render_buses(&b, 500);
+        assert!(s.bus(0).0[250] > 0.9, "pad 1 na saida geral");
+        assert!(s.bus(2).0[250] > 0.9, "pad 2 na saida 2");
+        assert_eq!(s.bus(1).0[250], 0.0, "saida 1 vazia");
+        // render() soma tudo na principal (hosts sem saidas extras).
+        let mut s2 = Sampler::new();
+        s2.note_on_pad(&b, BASE_NOTE + 1, 1.0, 48_000.0, &vp, &PadParams { out: 5, ..PadParams::default() });
+        let (l, _) = run(&mut s2, &b, 500);
+        assert!(l[250] > 0.9);
     }
 
     #[test]

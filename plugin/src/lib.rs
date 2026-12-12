@@ -154,6 +154,48 @@ impl Mp4ToTimeline {
     }
 }
 
+/// Renderiza `[a, b)` separando cada pad na sua saida. Sem saida extra (layout
+/// so com a geral), o que iria para ela cai na principal para nao sumir som.
+fn render_segment(
+    sampler: &mut Sampler,
+    bank: &SampleBank,
+    left: &mut [f32],
+    right: &mut [f32],
+    aux: &mut [Buffer],
+    a: usize,
+    b: usize,
+) {
+    let cap = sampler.capacity().max(1);
+    let mut pos = a;
+    while pos < b {
+        let n = (b - pos).min(cap);
+        sampler.render_buses(bank, n);
+        let (ml, mr) = sampler.bus(0);
+        for i in 0..n {
+            left[pos + i] += ml[i];
+            right[pos + i] += mr[i];
+        }
+        for k in 0..mp4_to_timeline_core::sampler::AUX_OUTS {
+            let (al, ar) = sampler.bus(k + 1);
+            match aux.get_mut(k).map(|buf| buf.as_slice()) {
+                Some(ch) if ch.len() >= 2 => {
+                    for i in 0..n {
+                        ch[0][pos + i] += al[i];
+                        ch[1][pos + i] += ar[i];
+                    }
+                }
+                _ => {
+                    for i in 0..n {
+                        left[pos + i] += al[i];
+                        right[pos + i] += ar[i];
+                    }
+                }
+            }
+        }
+        pos += n;
+    }
+}
+
 impl Plugin for Mp4ToTimeline {
     const NAME: &'static str = "MP4 to Timeline";
     const VENDOR: &'static str = "subsolo";
@@ -162,11 +204,26 @@ impl Plugin for Mp4ToTimeline {
     const VERSION: &'static str = env!("CARGO_PKG_VERSION");
 
     // Instrumento: sem entrada de áudio, saída estéreo, entrada MIDI.
-    const AUDIO_IO_LAYOUTS: &'static [AudioIOLayout] = &[AudioIOLayout {
-        main_input_channels: None,
-        main_output_channels: std::num::NonZeroU32::new(2),
-        ..AudioIOLayout::const_default()
-    }];
+    // Primeiro layout: saida geral + 8 saidas extras (cada pad escolhe a sua, e o
+    // usuario liga cada saida a um canal do mixer no host). Segundo: so a geral.
+    const AUDIO_IO_LAYOUTS: &'static [AudioIOLayout] = &[
+        AudioIOLayout {
+            main_input_channels: None,
+            main_output_channels: std::num::NonZeroU32::new(2),
+            aux_output_ports: &[new_nonzero_u32(2); mp4_to_timeline_core::sampler::AUX_OUTS],
+            names: PortNames {
+                main_output: Some("Geral"),
+                aux_outputs: &["Saida 1", "Saida 2", "Saida 3", "Saida 4", "Saida 5", "Saida 6", "Saida 7", "Saida 8"],
+                ..PortNames::const_default()
+            },
+            ..AudioIOLayout::const_default()
+        },
+        AudioIOLayout {
+            main_input_channels: None,
+            main_output_channels: std::num::NonZeroU32::new(2),
+            ..AudioIOLayout::const_default()
+        },
+    ];
 
     const MIDI_INPUT: MidiConfig = MidiConfig::Basic;
 
@@ -203,6 +260,7 @@ impl Plugin for Mp4ToTimeline {
         _context: &mut impl ActivateContext<Self>,
     ) -> bool {
         self.sample_rate = buffer_config.sample_rate;
+        self.sampler.prepare(buffer_config.max_buffer_size as usize);
         // O host acabou de restaurar o projeto: copia os ajustes e reabre o WAV.
         self.shared.load_from_persist();
         loader::spawn_restore(self.shared.clone());
@@ -216,7 +274,7 @@ impl Plugin for Mp4ToTimeline {
     fn process(
         &mut self,
         buffer: &mut Buffer,
-        _aux: &mut AuxiliaryBuffers,
+        aux: &mut AuxiliaryBuffers,
         context: &mut impl ProcessContext<Self>,
     ) -> ProcessStatus {
         if let Some(tempo) = context.transport().tempo {
@@ -231,6 +289,11 @@ impl Plugin for Mp4ToTimeline {
         }
         for ch in out.iter_mut() {
             ch.fill(0.0);
+        }
+        for buf in aux.outputs.iter_mut() {
+            for ch in buf.as_slice().iter_mut() {
+                ch.fill(0.0);
+            }
         }
 
         let Some(bank) = self.local_bank.as_ref() else {
@@ -278,7 +341,7 @@ impl Plugin for Mp4ToTimeline {
         while let Some(event) = context.next_event() {
             let at = (event.timing() as usize).min(frames);
             if at > pos {
-                sampler.render(bank, &mut left[pos..at], &mut right[pos..at]);
+                render_segment(sampler, bank, left, right, &mut *aux.outputs, pos, at);
                 pos = at;
             }
             match event {
@@ -301,7 +364,7 @@ impl Plugin for Mp4ToTimeline {
             }
         }
         if pos < frames {
-            sampler.render(bank, &mut left[pos..frames], &mut right[pos..frames]);
+            render_segment(sampler, bank, left, right, &mut *aux.outputs, pos, frames);
         }
         // Alimenta o visualizador (FFT) da interface com o que está saindo.
         mp4_to_timeline_core::scope::push_block(left, right);
