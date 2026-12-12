@@ -226,6 +226,18 @@ impl EditorState {
                         let w = if width > 0.0 { width } else { 380.0 };
                         let (rect, _) = ui.allocate_exact_size(Vec2::new(w - 16.0, 210.0), Sense::hover());
                         self.draw_waveform(ui, rect);
+                        // Knobs de attack e release logo abaixo da waveform, do pad selecionado.
+                        if let Some(sel) = self.selected {
+                            let mut p = self.shared.pad_params(sel);
+                            let mut ch = false;
+                            ui.horizontal(|ui| {
+                                ch |= Self::knob(ui, &mut p.attack_ms, 0.0..=500.0, "Attack");
+                                ch |= Self::knob(ui, &mut p.release_ms, 0.0..=2000.0, "Release");
+                            });
+                            if ch {
+                                self.shared.set_pad_params(sel, p);
+                            }
+                        }
                         ui.weak("Duplo clique: novo marcador | botão direito no marcador: apagar | roda: zoom | Shift+roda: mover");
                     }
                     "ajustes" => {
@@ -1007,12 +1019,6 @@ fn knob(ui: &mut Ui, v: &mut f32, range: std::ops::RangeInclusive<f32>, label: &
             }
         });
         egui::Grid::new("pad_editor").num_columns(2).show(ui, |ui| {
-            ui.label("Envelope");
-            ui.horizontal(|ui| {
-                changed |= Self::knob(ui, &mut p.attack_ms, 0.0..=500.0, "Attack");
-                changed |= Self::knob(ui, &mut p.release_ms, 0.0..=2000.0, "Release");
-            });
-            ui.end_row();
             ui.label("Pan");
             changed |= ui.add(egui::Slider::new(&mut p.pan, -1.0..=1.0)).changed();
             ui.end_row();
