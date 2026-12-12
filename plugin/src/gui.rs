@@ -100,6 +100,10 @@ fn load_pad_sample(path: &std::path::Path, slot: usize, shared: &Arc<Shared>) {
                     slices: vec![mp4_to_timeline_core::slicer::Slice { start: 0, end: frames }],
                 };
                 mp4_to_timeline_core::sampler::set_pad_bank(slot, Some(Arc::new(bank)));
+                let t = shared.pad_trim(slot);
+                if t != [0.0, 1.0] {
+                    mp4_to_timeline_core::sampler::set_pad_trim(slot, t[0], t[1]);
+                }
                 shared.set_status(format!("sample carregado no pad {}", slot + 1));
             }
             Err(e) => {
@@ -906,6 +910,7 @@ impl EditorState {
                         if let Some(src) = dropped.first() {
                             match copy_pad_sample(src, s) {
                                 Ok(dest) => {
+                                    self.shared.set_pad_trim(s, [0.0, 1.0]);
                                     self.shared.set_pad_sample(s, Some(dest.display().to_string()));
                                     load_pad_sample(&dest, s, &self.shared);
                                     self.shared.set_status(format!("carregando sample do pad {}...", s + 1));
@@ -1274,6 +1279,7 @@ fn knob(ui: &mut Ui, v: &mut f32, range: std::ops::RangeInclusive<f32>, label: &
                 if ui.small_button("Remover sample").on_hover_text("Volta a tocar o trecho picotado deste pad").clicked() {
                     self.shared.set_pad_sample(sel, None);
                     mp4_to_timeline_core::sampler::set_pad_bank(sel, None);
+                    self.shared.set_pad_trim(sel, [0.0, 1.0]);
                     let _ = std::fs::remove_file(&path);
                     self.shared.set_status(format!("sample do pad {} removido", sel + 1));
                 }
@@ -1317,6 +1323,46 @@ fn knob(ui: &mut Ui, v: &mut f32, range: std::ops::RangeInclusive<f32>, label: &
             Stroke::new(1.5, ACCENT),
         ));
         ui.label("Ataque e release (arraste os sliders acima)");
+
+        // Cortar o sample proprio: inicio e fim (a parte fora fica sombreada).
+        if self.shared.pad_sample(sel).is_some() {
+            let mut trim = self.shared.pad_trim(sel);
+            let before = trim;
+            ui.horizontal(|ui| {
+                ui.label("Cortar sample");
+                ui.add(egui::Slider::new(&mut trim[0], 0.0..=1.0).text("inicio").fixed_decimals(3));
+                ui.add(egui::Slider::new(&mut trim[1], 0.0..=1.0).text("fim").fixed_decimals(3));
+            });
+            if trim[1] < trim[0] + 0.002 {
+                if trim[0] != before[0] {
+                    trim[0] = (trim[1] - 0.002).max(0.0);
+                } else {
+                    trim[1] = (trim[0] + 0.002).min(1.0);
+                }
+            }
+            if let Some(ob) = mp4_to_timeline_core::sampler::pad_bank(sel) {
+                let (pr, _) = ui.allocate_exact_size(Vec2::new(240.0, 40.0), Sense::hover());
+                let painter = ui.painter_at(pr);
+                painter.rect_filled(pr, 4.0, Color32::from_gray(24));
+                let (ch, frames) = (ob.channels.max(1), ob.total_frames());
+                let peaks = column_peaks(&ob.samples, ch, 0, frames, 120, frames);
+                let (mid, hh) = (pr.center().y, pr.height() * 0.45);
+                for (c, pk) in peaks.iter().enumerate() {
+                    let x = pr.left() + (c as f32 + 0.5) / 120.0 * pr.width();
+                    painter.line_segment([Pos2::new(x, mid - pk * hh), Pos2::new(x, mid + pk * hh)], Stroke::new(1.5, ACCENT));
+                }
+                let (x0, x1) = (pr.left() + trim[0] * pr.width(), pr.left() + trim[1] * pr.width());
+                let shade = Color32::from_rgba_unmultiplied(0, 0, 0, 170);
+                painter.rect_filled(Rect::from_min_max(pr.left_top(), Pos2::new(x0, pr.bottom())), 0.0, shade);
+                painter.rect_filled(Rect::from_min_max(Pos2::new(x1, pr.top()), pr.right_bottom()), 0.0, shade);
+                painter.line_segment([Pos2::new(x0, pr.top()), Pos2::new(x0, pr.bottom())], Stroke::new(1.5, MARKER));
+                painter.line_segment([Pos2::new(x1, pr.top()), Pos2::new(x1, pr.bottom())], Stroke::new(1.5, MARKER));
+            }
+            if trim != before {
+                self.shared.set_pad_trim(sel, trim);
+                mp4_to_timeline_core::sampler::set_pad_trim(sel, trim[0], trim[1]);
+            }
+        }
 
         // Ouvir a sample inteira deste pad (sai pelo FL, como um toque).
         ui.horizontal(|ui| {

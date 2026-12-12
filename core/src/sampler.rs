@@ -175,6 +175,28 @@ pub fn set_pad_bank(slot: usize, b: Option<Arc<SampleBank>>) {
     }
 }
 
+/// Limita o sample proprio do pad `slot` ao trecho `[start, end]` (0.0..=1.0 do arquivo).
+/// Os samples sao compartilhados; so o slice muda.
+pub fn set_pad_trim(slot: usize, start: f32, end: f32) {
+    let Some(old) = pad_bank(slot) else { return };
+    let frames = old.total_frames();
+    if frames == 0 {
+        return;
+    }
+    let a = ((start.clamp(0.0, 1.0) as f64) * frames as f64) as usize;
+    let b = ((end.clamp(0.0, 1.0) as f64) * frames as f64) as usize;
+    let (a, b) = (a.min(frames - 1), b.clamp(a + 1, frames));
+    set_pad_bank(
+        slot,
+        Some(Arc::new(SampleBank {
+            samples: old.samples.clone(),
+            channels: old.channels,
+            sample_rate: old.sample_rate,
+            slices: vec![Slice { start: a, end: b }],
+        })),
+    );
+}
+
 pub struct Sampler {
     voices: [Voice; MAX_VOICES],
     /// Sample próprio a usar no próximo `note_on_pad` (ver `note_on_own`).
@@ -392,6 +414,18 @@ mod tests {
         let mut r = vec![0.0; frames];
         s.render(b, &mut l, &mut r);
         (l, r)
+    }
+
+    #[test]
+    fn trimming_a_pad_sample_limits_its_slice() {
+        let b = SampleBank { samples: Arc::new(vec![1.0; 1000]), channels: 1, sample_rate: 48_000, slices: vec![Slice { start: 0, end: 1000 }] };
+        set_pad_bank(63, Some(Arc::new(b)));
+        set_pad_trim(63, 0.25, 0.75);
+        let t = pad_bank(63).unwrap();
+        assert_eq!(t.slices[0], Slice { start: 250, end: 750 });
+        set_pad_trim(63, 0.9, 0.1); // invertido: nunca fica vazio
+        assert!(pad_bank(63).unwrap().slices[0].len() >= 1);
+        set_pad_bank(63, None);
     }
 
     #[test]

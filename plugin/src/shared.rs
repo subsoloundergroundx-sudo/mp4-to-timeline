@@ -63,6 +63,8 @@ pub struct PersistState {
     pub block_rects: Vec<(String, [f32; 4])>,
     /// Sample próprio de cada pad (caminho do arquivo copiado), None = usa o picotado.
     pub pad_sample: Vec<Option<String>>,
+    /// Corte do sample proprio de cada pad: [inicio, fim] de 0.0 a 1.0 (vazio = inteiro).
+    pub pad_trim: Vec<[f32; 2]>,
 }
 
 /// Estado anterior ao último stretch (um nível de desfazer).
@@ -497,6 +499,23 @@ impl Shared {
                 f(key, false);
             }
         }
+    }
+}
+
+impl Shared {
+    /// Corte do sample proprio do pad: [inicio, fim] em 0.0..=1.0.
+    pub fn pad_trim(&self, idx: usize) -> [f32; 2] {
+        self.lock_persist().pad_trim.get(idx).copied().unwrap_or([0.0, 1.0])
+    }
+    pub fn set_pad_trim(&self, idx: usize, t: [f32; 2]) {
+        if idx >= PAD_COUNT {
+            return;
+        }
+        let mut p = self.lock_persist();
+        if p.pad_trim.len() < PAD_COUNT {
+            p.pad_trim.resize(PAD_COUNT, [0.0, 1.0]);
+        }
+        p.pad_trim[idx] = t;
     }
 }
 
