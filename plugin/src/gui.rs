@@ -276,7 +276,9 @@ impl EditorState {
                 Some(r) => ([r[0], r[1]], [r[2], r[3]]),
                 None => (pos, size),
             };
+            let mut open = true;
             let out = egui::Window::new(title)
+                .open(&mut open)
                 .id(egui::Id::new(("bloco", key)))
                 .current_pos([Self::snap_grid(pos[0]), Self::snap_grid(pos[1])])
                 .default_size(size)
@@ -319,6 +321,10 @@ impl EditorState {
                     key,
                     [Self::snap_grid(r.min.x), Self::snap_grid(r.min.y), r.width(), r.height()],
                 );
+            }
+            // Fechado pelo X do bloco: esconde e salva. Reabre pelo menu Layout.
+            if !open {
+                self.shared.set_module_visible(key, false);
             }
         }
     }
