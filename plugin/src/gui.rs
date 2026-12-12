@@ -722,7 +722,9 @@ impl EditorState {
                     let mut markers = slicer::markers_from_slices(&bank.slices);
                     let lo = markers[i - 1] + MIN_SLICE_FRAMES;
                     let hi = markers.get(i + 1).map(|n| n.saturating_sub(MIN_SLICE_FRAMES)).unwrap_or(total.saturating_sub(MIN_SLICE_FRAMES));
-                    markers[i] = x_to_frame(pos.x).clamp(lo, hi.max(lo));
+                    // Arrastar encaixa no cruzamento de zero (sem estalo), como ao criar.
+                    let f = slicer::snap_to_zero_crossing(&bank.samples, ch, x_to_frame(pos.x), 64);
+                    markers[i] = f.clamp(lo, hi.max(lo));
                     new_markers = Some(markers);
                 }
             } else if resp.secondary_clicked() {
