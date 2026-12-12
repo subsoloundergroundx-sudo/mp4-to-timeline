@@ -257,7 +257,10 @@ impl Plugin for Mp4ToTimeline {
                     key: nice_plug::midi::Key::Number(key),
                     velocity: 0.9,
                 });
-                sampler.note_on_pad(bank, key, 0.9, host_sr, &params, &pad);
+                match mp4_to_timeline_core::sampler::pad_bank((key - mp4_to_timeline_core::sampler::BASE_NOTE) as usize) {
+                    Some(own) => sampler.note_on_own(own, key, 0.9, host_sr, &params, &pad),
+                    None => sampler.note_on_pad(bank, key, 0.9, host_sr, &params, &pad),
+                }
             } else {
                 let _ = context.try_send_event(NoteEvent::NoteOff {
                     timing: 0,
@@ -283,7 +286,10 @@ impl Plugin for Mp4ToTimeline {
                     if let Some(k) = key.number() {
                         let k2 = self.shared.remap_key(k);
                         let pad = self.shared.pad_params(k2.saturating_sub(mp4_to_timeline_core::sampler::BASE_NOTE) as usize);
-                        sampler.note_on_pad(bank, k2, velocity, host_sr, &params, &pad);
+                        match mp4_to_timeline_core::sampler::pad_bank(k2.saturating_sub(mp4_to_timeline_core::sampler::BASE_NOTE) as usize) {
+                            Some(own) => sampler.note_on_own(own, k2, velocity, host_sr, &params, &pad),
+                            None => sampler.note_on_pad(bank, k2, velocity, host_sr, &params, &pad),
+                        }
                     }
                 }
                 NoteEvent::NoteOff { key, .. } => {

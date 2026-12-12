@@ -72,6 +72,24 @@ fn draw_spectrum(painter: &egui::Painter, rect: Rect) {
     }
 }
 
+/// Decodifica o WAV do pad e registra como sample próprio do slice `slot` (tocado pelo áudio).
+fn load_pad_sample(path: &std::path::Path, slot: usize) {
+    match mp4_to_timeline_core::audio_extract::read_wav(path) {
+        Ok(a) => {
+            let ch = a.channels.max(1);
+            let frames = a.samples.len() / ch;
+            let bank = SampleBank {
+                samples: Arc::new(a.samples),
+                channels: ch,
+                sample_rate: a.sample_rate,
+                slices: vec![mp4_to_timeline_core::slicer::Slice { start: 0, end: frames }],
+            };
+            mp4_to_timeline_core::sampler::set_pad_bank(slot, Some(Arc::new(bank)));
+        }
+        Err(e) => log::warn!("sample do pad {} não carregou: {e}", slot + 1),
+    }
+}
+
 /// Copia um arquivo de áudio para a pasta do plugin, como sample próprio do pad `slot`.
 fn copy_pad_sample(src: &std::path::Path, slot: usize) -> Result<std::path::PathBuf, String> {
     let base = std::env::var_os("LOCALAPPDATA")
@@ -151,6 +169,8 @@ pub struct EditorState {
     layout_edit: bool,
     /// Slot de onde começou o arraste de um módulo.
     drag_slot: Option<usize>,
+    /// Samples próprios já carregados do projeto (feito uma vez ao abrir).
+    pads_loaded: bool,
     /// Posição do pad que começou a ser arrastado.
     drag_from: Option<usize>,
     key_held: Vec<bool>,
@@ -185,6 +205,7 @@ impl EditorState {
             reorder_mode: false,
             layout_edit: false,
             drag_slot: None,
+            pads_loaded: false,
             drag_from: None,
             key_held: vec![false; PAD_COUNT],
             learning: None,
@@ -279,6 +300,17 @@ impl EditorState {
     }
     /// Cada módulo é um bloco flutuante: arrasta pelo título, redimensiona pelo canto.
     fn draw_blocks(&mut self, ui: &mut Ui) {
+        // Ao abrir o projeto: decodifica os samples próprios salvos (uma vez).
+        if !self.pads_loaded {
+            self.pads_loaded = true;
+            for s in 0..PAD_COUNT {
+                if let Some(path) = self.shared.pad_sample(s) {
+                    if mp4_to_timeline_core::sampler::pad_bank(s).is_none() {
+                        load_pad_sample(std::path::Path::new(&path), s);
+                    }
+                }
+            }
+        }
         let blocks: [(&str, &str, [f32; 2], [f32; 2]); 4] = [
             ("wave", "Waveform", [12.0, 150.0], [620.0, 340.0]),
             ("ajustes", "Ajustes e stretch", [650.0, 150.0], [380.0, 520.0]),
@@ -856,6 +888,7 @@ impl EditorState {
                             match copy_pad_sample(src, s) {
                                 Ok(dest) => {
                                     self.shared.set_pad_sample(s, Some(dest.display().to_string()));
+                                    load_pad_sample(&dest, s);
                                     self.shared.set_status(format!("sample guardado no pad {}", s + 1));
                                 }
                                 Err(e) => self.shared.set_status(format!("erro ao guardar sample: {e}")),

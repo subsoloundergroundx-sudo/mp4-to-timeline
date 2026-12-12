@@ -89,7 +89,7 @@ impl Default for VoiceParams {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Voice {
     active: bool,
     key: u8,
@@ -116,6 +116,8 @@ struct Voice {
     /// Loop: ao chegar no fim, volta para `start` em vez de parar.
     looping: bool,
     start: usize,
+    /// Sample próprio do pad (None = toca o picotado).
+    src: Option<Arc<SampleBank>>,
 }
 
 impl Voice {
@@ -132,6 +134,7 @@ impl Voice {
         group: 0,
         looping: false,
         start: 0,
+        src: None,
         active: false,
         key: 0,
         end: 0,
@@ -154,8 +157,28 @@ impl Voice {
     }
 }
 
+/// Samples próprios dos pads, por slice. Preenchidos pela interface, lidos pelo áudio.
+static PAD_BANKS: std::sync::Mutex<Vec<Option<Arc<SampleBank>>>> = std::sync::Mutex::new(Vec::new());
+
+/// Sample próprio do slice `slot`, se houver.
+pub fn pad_bank(slot: usize) -> Option<Arc<SampleBank>> {
+    PAD_BANKS.lock().ok().and_then(|v| v.get(slot).cloned().flatten())
+}
+
+/// Guarda (ou limpa, com None) o sample próprio do slice `slot`.
+pub fn set_pad_bank(slot: usize, b: Option<Arc<SampleBank>>) {
+    if let Ok(mut v) = PAD_BANKS.lock() {
+        if v.len() <= slot {
+            v.resize(slot + 1, None);
+        }
+        v[slot] = b;
+    }
+}
+
 pub struct Sampler {
     voices: [Voice; MAX_VOICES],
+    /// Sample próprio a usar no próximo `note_on_pad` (ver `note_on_own`).
+    pending_src: Option<Arc<SampleBank>>,
     serial: u64,
 }
 
@@ -167,7 +190,7 @@ impl Default for Sampler {
 
 impl Sampler {
     pub fn new() -> Self {
-        Self { voices: [Voice::IDLE; MAX_VOICES], serial: 0 }
+        Self { voices: [Voice::IDLE; MAX_VOICES], pending_src: None, serial: 0 }
     }
 
     pub fn kill_all(&mut self) {
@@ -256,6 +279,7 @@ impl Sampler {
             group: pad.group,
             looping: pad.loop_on,
             start: slice.start,
+            src: self.pending_src.take(),
         };
     }
 
@@ -271,12 +295,43 @@ impl Sampler {
     }
 
     /// Soma as vozes ativas em `out_l`/`out_r` (não zera antes).
+    /// Toca o sample próprio de um pad (`own`: um único slice com o arquivo inteiro).
+    /// Liga/desliga do loop funciona igual ao `note_on_pad`.
+    pub fn note_on_own(
+        &mut self,
+        own: Arc<SampleBank>,
+        key: u8,
+        velocity: f32,
+        host_sr: f32,
+        p: &VoiceParams,
+        pad: &PadParams,
+    ) {
+        if pad.loop_on {
+            if let Some(v) = self.voices.iter_mut().find(|v| v.active && v.looping && v.key == key) {
+                v.start_release(if v.gate_rel > 0.0 { v.gate_rel } else { p.release_frames });
+                return;
+            }
+        }
+        self.pending_src = Some(own.clone());
+        self.note_on_pad(&own, BASE_NOTE, velocity, host_sr, p, pad);
+        self.pending_src = None;
+        if let Some(v) = self.voices.iter_mut().find(|v| v.active && v.src.is_some() && v.key == BASE_NOTE) {
+            v.key = key;
+        }
+    }
+
     pub fn render(&mut self, bank: &SampleBank, out_l: &mut [f32], out_r: &mut [f32]) {
         let ch = bank.channels.max(1);
         let total = bank.total_frames();
         let data = &bank.samples;
         let n = out_l.len().min(out_r.len());
         for v in self.voices.iter_mut().filter(|v| v.active) {
+            // Cada voz lê do próprio sample (se tiver) ou do picotado.
+            let own = v.src.clone();
+            let vb: &SampleBank = own.as_deref().unwrap_or(bank);
+            let ch = vb.channels.max(1);
+            let total = vb.total_frames();
+            let data = &vb.samples;
             let end = v.end.min(total);
             for i in 0..n {
                 if v.looping && v.pos >= end as f64 {
