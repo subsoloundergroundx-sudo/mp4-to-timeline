@@ -26,6 +26,12 @@ pub struct PadParams {
     pub eq_low_db: f32,
     pub eq_mid_db: f32,
     pub eq_high_db: f32,
+    /// Frequência de cada banda (Hz): graves, médios, agudos.
+    pub eq_freq: [f32; 3],
+    /// Q da banda de médios (só afeta bell).
+    pub eq_q: f32,
+    /// Tipo de cada banda: 0 = bell, 1 = shelf de graves, 2 = shelf de agudos.
+    pub eq_kind: [u8; 3],
     /// Grupo de corte: pads do mesmo grupo se cortam (0 = sem grupo).
     pub group: u8,
     /// Loop liga/desliga: toque começa o loop, outro toque para (como o Koala, modo Hold).
@@ -43,6 +49,9 @@ impl Default for PadParams {
             eq_low_db: 0.0,
             eq_mid_db: 0.0,
             eq_high_db: 0.0,
+            eq_freq: [EQ_LOW_HZ as f32, EQ_MID_HZ as f32, EQ_HIGH_HZ as f32],
+            eq_q: 0.7,
+            eq_kind: [1, 0, 2],
             group: 0,
             loop_on: false,
         }
@@ -160,6 +169,15 @@ impl BiquadState {
     }
 }
 
+/// Filtro de uma banda do EQ: 0 = bell, 1 = shelf de graves, 2 = shelf de agudos.
+fn band(sr: f32, kind: u8, f0: f64, gain_db: f32, q: f64) -> BiquadCoef {
+    match kind {
+        1 => BiquadCoef::low_shelf(sr, f0, gain_db),
+        2 => BiquadCoef::high_shelf(sr, f0, gain_db),
+        _ => BiquadCoef::peaking(sr, f0, gain_db, q),
+    }
+}
+
 /// Coeficientes do EQ (iguais para os dois canais).
 #[derive(Clone, Copy, Debug)]
 pub struct Eq3Coefs {
@@ -174,9 +192,9 @@ impl Eq3Coefs {
     pub fn new(sr: f32, p: &PadParams) -> Self {
         let lim = |v: f32| v.clamp(-EQ_MAX_DB, EQ_MAX_DB);
         Self {
-            low: BiquadCoef::low_shelf(sr, EQ_LOW_HZ, lim(p.eq_low_db)),
-            mid: BiquadCoef::peaking(sr, EQ_MID_HZ, lim(p.eq_mid_db), 0.7),
-            high: BiquadCoef::high_shelf(sr, EQ_HIGH_HZ, lim(p.eq_high_db)),
+                low: band(sr, p.eq_kind[0], p.eq_freq[0] as f64, lim(p.eq_low_db), 0.7),
+                mid: band(sr, p.eq_kind[1], p.eq_freq[1] as f64, lim(p.eq_mid_db), p.eq_q as f64),
+                high: band(sr, p.eq_kind[2], p.eq_freq[2] as f64, lim(p.eq_high_db), 0.7),
         }
     }
 }
