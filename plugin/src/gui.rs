@@ -270,10 +270,16 @@ impl EditorState {
             if !self.shared.module_visible(key) {
                 continue;
             }
-            egui::Window::new(title)
+            // Posição e tamanho salvos no projeto; se não houver, usa o padrão.
+            let (pos, size) = match self.shared.block_rect(key) {
+                Some(r) => ([r[0], r[1]], [r[2], r[3]]),
+                None => (pos, size),
+            };
+            let out = egui::Window::new(title)
                 .id(egui::Id::new(("bloco", key)))
-                .default_pos(pos)
+                .current_pos([Self::snap_grid(pos[0]), Self::snap_grid(pos[1])])
                 .default_size(size)
+                .min_size([180.0, 90.0])
                 .resizable(true)
                 .collapsible(true)
                 .show(ui.ctx(), |ui| match key {
@@ -301,6 +307,14 @@ impl EditorState {
                         self.draw_pads(ui);
                     }
                 });
+            // Guarda onde o bloco ficou (encaixado na grade) para a próxima vez.
+            if let Some(inner) = out {
+                let r = inner.response.rect;
+                self.shared.set_block_rect(
+                    key,
+                    [Self::snap_grid(r.min.x), Self::snap_grid(r.min.y), r.width(), r.height()],
+                );
+            }
         }
     }
 
@@ -1064,6 +1078,11 @@ impl EditorState {
 
     /// Mini-editor do pad selecionado: attack, release, pan, tom, EQ de 3 bandas
     /// e stretch só deste slice. Mudanças vão direto para a thread de áudio.
+/// Encaixa uma coordenada na grade de 10 px (posição dos blocos).
+fn snap_grid(v: f32) -> f32 {
+    (v / 10.0).round() * 10.0
+}
+
 /// Knob giratório: arrasta para cima/baixo para girar, duplo clique volta ao mínimo.
 fn knob(ui: &mut Ui, v: &mut f32, range: std::ops::RangeInclusive<f32>, label: &str) -> bool {
     let (lo, hi) = (*range.start(), *range.end());

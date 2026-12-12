@@ -59,6 +59,8 @@ pub struct PersistState {
     pub pad_order: Vec<usize>,
     /// Módulos nos slots do layout: [esquerda-cima, esquerda-baixo, direita].
     pub layout_slots: Vec<String>,
+    /// Posição e tamanho de cada bloco do layout (nome, [x, y, largura, altura]).
+    pub block_rects: Vec<(String, [f32; 4])>,
 }
 
 /// Estado anterior ao último stretch (um nível de desfazer).
@@ -381,6 +383,17 @@ impl Shared {
         p.pad_insert[idx] = v.min(125);
     }
     /// Módulos nos slots do layout (padrão: wave | ajustes | pads).
+    /// Retângulo de cada bloco do layout: [x, y, largura, altura] (salvo no projeto).
+    pub fn block_rect(&self, name: &str) -> Option<[f32; 4]> {
+        self.lock_persist().block_rects.iter().find(|(n, _)| n == name).map(|(_, r)| *r)
+    }
+    pub fn set_block_rect(&self, name: &str, r: [f32; 4]) {
+        let mut p = self.lock_persist();
+        match p.block_rects.iter_mut().find(|(n, _)| n == name) {
+            Some(entry) => entry.1 = r,
+            None => p.block_rects.push((name.to_string(), r)),
+        }
+    }
     pub fn layout_slots(&self) -> Vec<String> {
         let s = self.lock_persist().layout_slots.clone();
         if s.len() == 3 { s } else { vec!["wave".into(), "ajustes".into(), "pads".into()] }
