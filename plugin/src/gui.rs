@@ -30,6 +30,48 @@ const EQ_DB: f32 = 12.0;
 
 /// Aproximação visual da resposta do EQ: shelf nos graves, pico nos médios e
 /// shelf nos agudos. O áudio usa os filtros reais do core; isto só desenha a curva.
+/// Espectro em tempo real atrás da curva do EQ (barras por faixa de frequência).
+/// Usa as últimas amostras do motor, com janela Hann e um DFT por faixa.
+fn draw_spectrum(painter: &egui::Painter, rect: Rect) {
+    const N: usize = 1024;
+    const BINS: usize = 48;
+    const SR: f64 = 48_000.0;
+    let mut buf = [0.0f32; N];
+    mp4_to_timeline_core::scope::snapshot(&mut buf);
+    for (i, s) in buf.iter_mut().enumerate() {
+        let w = 0.5 - 0.5 * (2.0 * std::f32::consts::PI * i as f32 / (N as f32 - 1.0)).cos();
+        *s *= w;
+    }
+    let span = EQ_F_MAX.log2() - EQ_F_MIN.log2();
+    for b in 0..BINS {
+        let t0 = b as f64 / BINS as f64;
+        let t1 = (b + 1) as f64 / BINS as f64;
+        let f = 2f64.powf(EQ_F_MIN.log2() + (t0 + t1) * 0.5 * span);
+        let k = (f * N as f64 / SR).round() as usize;
+        if k == 0 || k >= N / 2 {
+            continue;
+        }
+        let (mut re, mut im) = (0.0f32, 0.0f32);
+        let w = -2.0 * std::f32::consts::PI * k as f32 / N as f32;
+        for (n, s) in buf.iter().enumerate() {
+            let a = w * n as f32;
+            re += s * a.cos();
+            im += s * a.sin();
+        }
+        let mag = (re * re + im * im).sqrt() / N as f32 * 2.0;
+        let db = 20.0 * mag.max(1e-6).log10();
+        let level = ((db + 90.0) / 90.0).clamp(0.0, 1.0);
+        let x0 = rect.left() + t0 as f32 * rect.width();
+        let x1 = rect.left() + t1 as f32 * rect.width();
+        let top = rect.bottom() - level * rect.height();
+        painter.rect_filled(
+            Rect::from_min_max(Pos2::new(x0 + 0.5, top), Pos2::new(x1 - 0.5, rect.bottom())),
+            0.0,
+            Color32::from_rgba_unmultiplied(90, 200, 230, 60),
+        );
+    }
+}
+
 fn eq_curve_db(p: &PadParams, f: f64) -> f32 {
     let mut total = 0.0f64;
     for i in 0..3 {
@@ -911,6 +953,9 @@ impl EditorState {
         let (rect, _) = ui.allocate_exact_size(Vec2::new(EQ_W, EQ_H), Sense::hover());
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 4.0, Color32::from_gray(24));
+        // Espectro em tempo real atrás da curva, e repintura rápida pra ele acompanhar.
+        draw_spectrum(&painter, rect);
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(60));
         let span = EQ_F_MAX.log2() - EQ_F_MIN.log2();
         let f_to_x = |f: f64| rect.left() + ((f.log2() - EQ_F_MIN.log2()) / span) as f32 * rect.width();
         let usable = rect.height() * 0.5 - 6.0;

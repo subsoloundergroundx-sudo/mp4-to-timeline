@@ -297,6 +297,8 @@ impl Plugin for Mp4ToTimeline {
         if pos < frames {
             sampler.render(bank, &mut left[pos..frames], &mut right[pos..frames]);
         }
+        // Alimenta o visualizador (FFT) da interface com o que está saindo.
+        mp4_to_timeline_core::scope::push_block(left, right);
         ProcessStatus::Normal
     }
 }

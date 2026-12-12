@@ -9,6 +9,7 @@ pub mod bpm;
 pub mod dsp;
 pub mod phone_link;
 pub mod sampler;
+pub mod scope;
 pub mod slicer;
 pub mod stretch;
 pub mod trim;
