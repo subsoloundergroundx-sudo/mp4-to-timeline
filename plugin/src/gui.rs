@@ -253,22 +253,57 @@ impl EditorState {
             });
             ui.add_space(4.0);
 
-            ui.horizontal_top(|ui| {
-                let wave_w = (ui.available_width() - 300.0).max(380.0);
-                let slots = self.shared.layout_slots();
-                ui.vertical(|ui| {
-                    for slot in 0..2 {
-                        self.draw_module_slot(ui, &slots[slot], wave_w, slot);
-                        ui.add_space(4.0);
-                    }
-                });
-                ui.add_space(6.0);
-                self.draw_module_slot(ui, &slots[2], 0.0, 2);
-            });
+            // Módulos como blocos flutuantes: arrasta pela barra do título, redimensiona pelo canto.
+            self.draw_blocks(ui);
         });
         // Status, BPM do host e carregamento chegam de outras threads.
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
     }
+    /// Cada módulo é um bloco flutuante: arrasta pelo título, redimensiona pelo canto.
+    fn draw_blocks(&mut self, ui: &mut Ui) {
+        let blocks: [(&str, &str, [f32; 2], [f32; 2]); 3] = [
+            ("wave", "Waveform", [12.0, 150.0], [620.0, 340.0]),
+            ("ajustes", "Ajustes e stretch", [650.0, 150.0], [380.0, 520.0]),
+            ("pads", "Pads", [12.0, 510.0], [620.0, 300.0]),
+        ];
+        for (key, title, pos, size) in blocks {
+            if !self.shared.module_visible(key) {
+                continue;
+            }
+            egui::Window::new(title)
+                .id(egui::Id::new(("bloco", key)))
+                .default_pos(pos)
+                .default_size(size)
+                .resizable(true)
+                .collapsible(true)
+                .show(ui.ctx(), |ui| match key {
+                    "wave" => {
+                        let w = ui.available_width();
+                        let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 210.0), Sense::hover());
+                        self.draw_waveform(ui, rect);
+                        if let Some(sel) = self.selected {
+                            let mut p = self.shared.pad_params(sel);
+                            let mut ch = false;
+                            ui.horizontal(|ui| {
+                                ch |= Self::knob(ui, &mut p.attack_ms, 0.0..=500.0, "Attack");
+                                ch |= Self::knob(ui, &mut p.release_ms, 0.0..=2000.0, "Release");
+                            });
+                            if ch {
+                                self.shared.set_pad_params(sel, p);
+                            }
+                        }
+                    }
+                    "ajustes" => {
+                        self.draw_settings(ui);
+                        self.draw_stretch(ui);
+                    }
+                    _ => {
+                        self.draw_pads(ui);
+                    }
+                });
+        }
+    }
+
     /// Desenha o módulo que ocupa um slot do layout ("wave", "ajustes" ou "pads").
     /// Em modo de edição, arrastar um slot e soltar em outro troca os dois.
     fn draw_module_slot(&mut self, ui: &mut Ui, name: &str, width: f32, slot: usize) {
