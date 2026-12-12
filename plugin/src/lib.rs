@@ -249,8 +249,23 @@ impl Plugin for Mp4ToTimeline {
             if down {
                 // Usa os ajustes do pad (attack, release, EQ, volume), não os padrões.
                 let pad = self.shared.pad_params((key - mp4_to_timeline_core::sampler::BASE_NOTE) as usize);
+                // Manda a nota também para o host, para gravar no piano roll do FL.
+                let _ = context.try_send_event(NoteEvent::NoteOn {
+                    timing: 0,
+                    voice_id: nice_plug::midi::VoiceID::Wildcard,
+                    channel: nice_plug::midi::Channel::Number(0),
+                    key: nice_plug::midi::Key::Number(key),
+                    velocity: 0.9,
+                });
                 sampler.note_on_pad(bank, key, 0.9, host_sr, &params, &pad);
             } else {
+                let _ = context.try_send_event(NoteEvent::NoteOff {
+                    timing: 0,
+                    voice_id: nice_plug::midi::VoiceID::Wildcard,
+                    channel: nice_plug::midi::Channel::Number(0),
+                    key: nice_plug::midi::Key::Number(key),
+                    velocity: 0.0,
+                });
                 sampler.note_off(key, &params);
             }
         });
