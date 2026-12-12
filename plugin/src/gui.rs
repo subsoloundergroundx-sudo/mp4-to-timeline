@@ -72,24 +72,43 @@ fn draw_spectrum(painter: &egui::Painter, rect: Rect) {
     }
 }
 
-/// Decodifica o WAV do pad e registra como sample próprio do slice `slot` (tocado pelo áudio).
-fn load_pad_sample(path: &std::path::Path, slot: usize) {
-    match mp4_to_timeline_core::audio_extract::read_wav(path) {
-        Ok(a) => {
-            let ch = a.channels.max(1);
-            let frames = a.samples.len() / ch;
-            let bank = SampleBank {
-                samples: Arc::new(a.samples),
-                channels: ch,
-                sample_rate: a.sample_rate,
-                slices: vec![mp4_to_timeline_core::slicer::Slice { start: 0, end: frames }],
-            };
-            mp4_to_timeline_core::sampler::set_pad_bank(slot, Some(Arc::new(bank)));
+/// Decodifica o arquivo do pad em segundo plano (WAV direto; MP3, M4A, FLAC, OGG etc.
+/// pelo ffmpeg) e registra como sample proprio do slice `slot`.
+fn load_pad_sample(path: &std::path::Path, slot: usize, shared: &Arc<Shared>) {
+    let path = path.to_path_buf();
+    let shared = shared.clone();
+    std::thread::spawn(move || {
+        use mp4_to_timeline_core::audio_extract as ax;
+        let via_ffmpeg = |p: &std::path::Path| {
+            let dir = crate::updater::dll_path().and_then(|d| d.parent().map(|d| d.to_path_buf())).unwrap_or_default();
+            ax::extract_audio(&ax::locate_ffmpeg(&dir), p)
+        };
+        let is_wav = path.extension().map_or(false, |e| e.eq_ignore_ascii_case("wav"));
+        let decoded = if is_wav { ax::read_wav(&path).or_else(|_| via_ffmpeg(&path)) } else { via_ffmpeg(&path) };
+        match decoded {
+            Ok(a) => {
+                let ch = a.channels.max(1);
+                let frames = a.samples.len() / ch;
+                if frames == 0 {
+                    shared.set_status(format!("pad {}: arquivo sem audio", slot + 1));
+                    return;
+                }
+                let bank = SampleBank {
+                    samples: Arc::new(a.samples),
+                    channels: ch,
+                    sample_rate: a.sample_rate,
+                    slices: vec![mp4_to_timeline_core::slicer::Slice { start: 0, end: frames }],
+                };
+                mp4_to_timeline_core::sampler::set_pad_bank(slot, Some(Arc::new(bank)));
+                shared.set_status(format!("sample carregado no pad {}", slot + 1));
+            }
+            Err(e) => {
+                log::warn!("sample do pad {} nao carregou: {e}", slot + 1);
+                shared.set_status(format!("Erro: o sample do pad {} nao carregou ({e})", slot + 1));
+            }
         }
-        Err(e) => log::warn!("sample do pad {} não carregou: {e}", slot + 1),
-    }
+    });
 }
-
 /// Copia um arquivo de áudio para a pasta do plugin, como sample próprio do pad `slot`.
 fn copy_pad_sample(src: &std::path::Path, slot: usize) -> Result<std::path::PathBuf, String> {
     let base = std::env::var_os("LOCALAPPDATA")
@@ -306,7 +325,7 @@ impl EditorState {
             for s in 0..PAD_COUNT {
                 if let Some(path) = self.shared.pad_sample(s) {
                     if mp4_to_timeline_core::sampler::pad_bank(s).is_none() {
-                        load_pad_sample(std::path::Path::new(&path), s);
+                        load_pad_sample(std::path::Path::new(&path), s, &self.shared);
                     }
                 }
             }
@@ -888,8 +907,8 @@ impl EditorState {
                             match copy_pad_sample(src, s) {
                                 Ok(dest) => {
                                     self.shared.set_pad_sample(s, Some(dest.display().to_string()));
-                                    load_pad_sample(&dest, s);
-                                    self.shared.set_status(format!("sample guardado no pad {}", s + 1));
+                                    load_pad_sample(&dest, s, &self.shared);
+                                    self.shared.set_status(format!("carregando sample do pad {}...", s + 1));
                                 }
                                 Err(e) => self.shared.set_status(format!("erro ao guardar sample: {e}")),
                             }
@@ -1248,6 +1267,16 @@ fn knob(ui: &mut Ui, v: &mut f32, range: std::ops::RangeInclusive<f32>, label: &
             changed |= ui.checkbox(&mut p.loop_on, "Loop").changed();
             if ui.small_button("Padrao").clicked() {
                 self.shared.set_pad_color(sel, None);
+            }
+            if let Some(path) = self.shared.pad_sample(sel) {
+                let name = std::path::Path::new(&path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                ui.weak(format!("sample: {name}"));
+                if ui.small_button("Remover sample").on_hover_text("Volta a tocar o trecho picotado deste pad").clicked() {
+                    self.shared.set_pad_sample(sel, None);
+                    mp4_to_timeline_core::sampler::set_pad_bank(sel, None);
+                    let _ = std::fs::remove_file(&path);
+                    self.shared.set_status(format!("sample do pad {} removido", sel + 1));
+                }
             }
         });
         egui::Grid::new("pad_editor").num_columns(2).show(ui, |ui| {
