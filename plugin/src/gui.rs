@@ -327,6 +327,25 @@ impl EditorState {
                 self.shared.set_module_visible(key, false);
             }
         }
+        // Botões para reabrir blocos fechados (canto inferior esquerdo da janela).
+        let hidden: Vec<(&str, &str)> = blocks
+            .iter()
+            .filter(|(k, _, _, _)| !self.shared.module_visible(k))
+            .map(|(k, t, _, _)| (*k, *t))
+            .collect();
+        if !hidden.is_empty() {
+            egui::Area::new(egui::Id::new("reabrir_blocos"))
+                .anchor(egui::Align2::LEFT_BOTTOM, [8.0, -8.0])
+                .show(ui.ctx(), |ui| {
+                    ui.horizontal(|ui| {
+                        for (k, t) in hidden {
+                            if ui.button(format!("+ {t}")).clicked() {
+                                self.shared.set_module_visible(k, true);
+                            }
+                        }
+                    });
+                });
+        }
     }
 
     /// Desenha o módulo que ocupa um slot do layout ("wave", "ajustes" ou "pads").
