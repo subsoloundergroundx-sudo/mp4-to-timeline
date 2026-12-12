@@ -61,6 +61,8 @@ pub struct PersistState {
     pub layout_slots: Vec<String>,
     /// Posição e tamanho de cada bloco do layout (nome, [x, y, largura, altura]).
     pub block_rects: Vec<(String, [f32; 4])>,
+    /// Sample próprio de cada pad (caminho do arquivo copiado), None = usa o picotado.
+    pub pad_sample: Vec<Option<String>>,
 }
 
 /// Estado anterior ao último stretch (um nível de desfazer).
@@ -383,6 +385,18 @@ impl Shared {
         p.pad_insert[idx] = v.min(125);
     }
     /// Módulos nos slots do layout (padrão: wave | ajustes | pads).
+    /// Retângulo de cada bloco do layout: [x, y, largura, altura] (salvo no projeto).
+    pub fn pad_sample(&self, idx: usize) -> Option<String> {
+        self.lock_persist().pad_sample.get(idx).cloned().flatten()
+    }
+    pub fn set_pad_sample(&self, idx: usize, path: Option<String>) {
+        if idx >= PAD_COUNT {
+            return;
+        }
+        let mut p = self.lock_persist();
+        p.pad_sample.resize(PAD_COUNT, None);
+        p.pad_sample[idx] = path;
+    }
     /// Retângulo de cada bloco do layout: [x, y, largura, altura] (salvo no projeto).
     pub fn block_rect(&self, name: &str) -> Option<[f32; 4]> {
         self.lock_persist().block_rects.iter().find(|(n, _)| n == name).map(|(_, r)| *r)

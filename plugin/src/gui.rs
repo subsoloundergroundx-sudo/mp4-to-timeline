@@ -72,6 +72,24 @@ fn draw_spectrum(painter: &egui::Painter, rect: Rect) {
     }
 }
 
+/// Copia um arquivo de áudio para a pasta do plugin, como sample próprio do pad `slot`.
+fn copy_pad_sample(src: &std::path::Path, slot: usize) -> Result<std::path::PathBuf, String> {
+    let base = std::env::var_os("LOCALAPPDATA")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join("MP4ToTimeline")
+        .join("pads");
+    std::fs::create_dir_all(&base).map_err(|e| e.to_string())?;
+    let name = src
+        .file_name()
+        .ok_or_else(|| "nome de arquivo inválido".to_string())?
+        .to_string_lossy()
+        .to_string();
+    let dest = base.join(format!("pad{:02}_{}", slot + 1, name));
+    std::fs::copy(src, &dest).map_err(|e| e.to_string())?;
+    Ok(dest)
+}
+
 fn eq_curve_db(p: &PadParams, f: f64) -> f32 {
     let mut total = 0.0f64;
     for i in 0..3 {
@@ -827,6 +845,20 @@ impl EditorState {
                             if released && over && from != idx {
                                 self.shared.swap_pad_positions(from, idx);
                                 self.drag_from = None;
+                            }
+                        }
+                    }
+                    // Arquivo de áudio solto sobre o pad: vira o sample próprio dele.
+                    if exists && resp.hovered() {
+                        let dropped: Vec<std::path::PathBuf> =
+                            ui.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
+                        if let Some(src) = dropped.first() {
+                            match copy_pad_sample(src, s) {
+                                Ok(dest) => {
+                                    self.shared.set_pad_sample(s, Some(dest.display().to_string()));
+                                    self.shared.set_status(format!("sample guardado no pad {}", s + 1));
+                                }
+                                Err(e) => self.shared.set_status(format!("erro ao guardar sample: {e}")),
                             }
                         }
                     }
