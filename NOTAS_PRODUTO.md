@@ -31,3 +31,5 @@
 - Atualizações do plugin também são baixadas do GitHub, só com internet.
 - Sem internet: o plugin funciona normalmente com o que já está em cache. Nada é baixado.
 - Configurações ficam salvas no computador (globais), não por projeto.
+
+- Aba Papel de parede tem controle de opacidade/escurecimento (0% a 100%): uma camada da cor do tema cobre a imagem de fundo, para destacar os blocos do plugin. Custo de CPU desprezível.
