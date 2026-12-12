@@ -45,6 +45,15 @@ class ShareActivity : ComponentActivity() {
     var updating by mutableStateOf(false)
     /** Onda de cada pad (0..255 por coluna), vinda do plugin pelo PEAKS. */
     var padPeaks by mutableStateOf<List<IntArray>>(emptyList())
+    /** IP do PC pelo cabo USB (ex.: 192.168.42.x). Vazio = usar o Wi-Fi. */
+    var usbHost by mutableStateOf<String?>(null)
+        private set
+
+    fun setUsbHost(ip: String) {
+        val v = ip.trim().ifBlank { null }
+        usbHost = v
+        prefs.edit().putString("usbHost", v).apply()
+    }
 
     // Thread própria para o PEAKS: não atrasa os toques de pad na fila do `io`.
     private val peaksIo = Executors.newSingleThreadScheduledExecutor()
@@ -75,6 +84,7 @@ class ShareActivity : ComponentActivity() {
         host = prefs.getString("host", null)
         port = prefs.getInt("port", 0)
         pcName = prefs.getString("pcName", "PC") ?: "PC"
+        usbHost = prefs.getString("usbHost", null)
         paired = token != null
         mediaGranted = mediaPermissions.all {
             ContextCompat.checkSelfPermission(this, it) == PackageManager.PERMISSION_GRANTED
@@ -294,7 +304,9 @@ class ShareActivity : ComponentActivity() {
             try {
                 DatagramSocket().use { s ->
                     val msg = "P $t $idx ${if (down) 1 else 0}".toByteArray()
-                    s.send(DatagramPacket(msg, msg.size, InetAddress.getByName(h), 47655))
+                    // Cabo USB (IP informado) tem prioridade; senão, Wi-Fi. Um só destino: sem toque duplo.
+                    val target = usbHost?.takeIf { it.isNotBlank() } ?: h
+                    s.send(DatagramPacket(msg, msg.size, InetAddress.getByName(target), 47655))
                 }
             } catch (_: Exception) {
             }

@@ -187,6 +187,20 @@ private fun PadPanel(a: ShareActivity) {
     val density = LocalDensity.current
     Column(Modifier.fillMaxWidth()) {
         Text("Pads", fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.height(6.dp))
+        // IP do PC pelo cabo USB: se preenchido, os toques vão por ele (latência menor).
+        var usb by rememberSaveable(a.usbHost) { mutableStateOf(a.usbHost ?: "") }
+        OutlinedTextField(
+            value = usb,
+            onValueChange = {
+                usb = it
+                a.setUsbHost(it)
+            },
+            singleLine = true,
+            label = { Text("IP USB do PC (vazio = Wi-Fi)") },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+            modifier = Modifier.fillMaxWidth()
+        )
         Spacer(Modifier.height(8.dp))
         for (row in 0 until 3) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
