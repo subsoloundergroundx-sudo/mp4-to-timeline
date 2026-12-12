@@ -49,7 +49,7 @@ class ShareActivity : ComponentActivity() {
     var usbHost by mutableStateOf<String?>(null)
         private set
 
-    fun setUsbHost(ip: String) {
+    fun saveUsbHost(ip: String) {
         val v = ip.trim().ifBlank { null }
         usbHost = v
         prefs.edit().putString("usbHost", v).apply()

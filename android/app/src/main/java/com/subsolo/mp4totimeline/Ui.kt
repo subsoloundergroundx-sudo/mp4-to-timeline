@@ -193,7 +193,7 @@ private fun PadPanel(a: ShareActivity) {
             value = usb,
             onValueChange = {
                 usb = it
-                a.setUsbHost(it)
+                a.saveUsbHost(it)
             },
             singleLine = true,
             label = { Text("IP USB do PC (vazio = Wi-Fi)") },
