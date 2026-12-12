@@ -936,6 +936,40 @@ impl EditorState {
 
     /// Mini-editor do pad selecionado: attack, release, pan, tom, EQ de 3 bandas
     /// e stretch só deste slice. Mudanças vão direto para a thread de áudio.
+/// Knob giratório: arrasta para cima/baixo para girar, duplo clique volta ao mínimo.
+fn knob(ui: &mut Ui, v: &mut f32, range: std::ops::RangeInclusive<f32>, label: &str) -> bool {
+    let (lo, hi) = (*range.start(), *range.end());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(64.0, 74.0), Sense::click_and_drag());
+    let mut changed = false;
+    if resp.dragged() {
+        let dy = ui.input(|i| i.pointer.delta().y);
+        *v = (*v - dy * (hi - lo) / 200.0).clamp(lo, hi);
+        changed = true;
+    }
+    if resp.double_clicked() {
+        *v = lo;
+        changed = true;
+    }
+    let t = ((*v - lo) / (hi - lo)).clamp(0.0, 1.0);
+    let c = rect.min + Vec2::new(32.0, 30.0);
+    let r = 24.0;
+    let painter = ui.painter();
+    painter.circle_filled(c, r, Color32::from_rgb(40, 48, 56));
+    painter.circle_stroke(c, r, Stroke::new(1.5, Color32::from_gray(90)));
+    // Arco de 135° (inferior esquerdo) a 405° (inferior direito), passando por cima.
+    let ang = std::f32::consts::PI * (0.75 + 1.5 * t);
+    let tip = c + Vec2::new(ang.cos(), ang.sin()) * (r * 0.8);
+    painter.line_segment([c, tip], Stroke::new(2.5, ACCENT));
+    painter.text(
+        rect.min + Vec2::new(32.0, 60.0),
+        egui::Align2::CENTER_TOP,
+        format!("{label} {:.0}", *v),
+        egui::FontId::proportional(11.0),
+        Color32::from_gray(180),
+    );
+    changed
+}
+
     fn draw_pad_editor_if_visible(&mut self, ui: &mut Ui) {
         if self.shared.module_visible("editor") {
             self.draw_pad_editor(ui);
@@ -973,11 +1007,11 @@ impl EditorState {
             }
         });
         egui::Grid::new("pad_editor").num_columns(2).show(ui, |ui| {
-            ui.label("Attack");
-            changed |= ui.add(egui::Slider::new(&mut p.attack_ms, 0.0..=500.0).suffix(" ms")).changed();
-            ui.end_row();
-            ui.label("Release");
-            changed |= ui.add(egui::Slider::new(&mut p.release_ms, 0.0..=2000.0).suffix(" ms")).changed();
+            ui.label("Envelope");
+            ui.horizontal(|ui| {
+                changed |= Self::knob(ui, &mut p.attack_ms, 0.0..=500.0, "Attack");
+                changed |= Self::knob(ui, &mut p.release_ms, 0.0..=2000.0, "Release");
+            });
             ui.end_row();
             ui.label("Pan");
             changed |= ui.add(egui::Slider::new(&mut p.pan, -1.0..=1.0)).changed();
