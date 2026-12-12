@@ -39,6 +39,10 @@ Type: files; Name: "{commoncf64}\CLAP\ffmpeg.exe"
 Type: files; Name: "{commoncf64}\CLAP\README.md"
 Type: files; Name: "{app}\Contents\x86_64-win\MP4ToTimeline.vst3.old"
 
+[Dirs]
+; Permite que o atualizador (roda sem administrador) troque a DLL depois de instalar.
+Name: "{commoncf64}\VST3\MP4ToTimeline.vst3"; Permissions: users-modify
+
 [Files]
 ; Bundle VST3 completo: Contents\x86_64-win\MP4ToTimeline.vst3 + ffmpeg.exe
 Source: "..\dist\MP4ToTimeline\MP4ToTimeline.vst3\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
