@@ -297,18 +297,39 @@ class ShareActivity : ComponentActivity() {
     }
 
     /** Procura o PC pelo cabo USB em segundo plano e guarda o IP achado (sem o usuário digitar nada). */
-    fun autoUsb() {
-        // Thread própria: a varredura leva ~2 s e não pode atrasar os toques dos pads (io).
-        Thread {
-            val ip = PhoneLink.findUsbHost()
-            if (ip != null) ui.post { saveUsbHost(ip) }
-        }.start()
+    private var usbScanning = false
+    private var usbWasPlugged = false
+
+    /** Vigia o cabo: ao plugar, procura o PC e passa a usar o cabo; ao tirar, o toque volta pro Wi-Fi. */
+    private val usbWatch = object : Runnable {
+        override fun run() {
+            val plugged = PhoneLink.hasUsb()
+            val needScan = plugged && (!usbWasPlugged || usbHost.isNullOrBlank())
+            if (needScan && !usbScanning) {
+                usbScanning = true
+                Thread {
+                    val ip = PhoneLink.findUsbHost()
+                    ui.post {
+                        usbScanning = false
+                        if (ip != null) saveUsbHost(ip)
+                    }
+                }.start()
+            }
+            usbWasPlugged = plugged
+            ui.postDelayed(this, 2000)
+        }
     }
 
     override fun onResume() {
         super.onResume()
-        autoUsb()
+        ui.post(usbWatch)
     }
+
+    override fun onPause() {
+        ui.removeCallbacks(usbWatch)
+        super.onPause()
+    }
+
 
     /** Toque de pad: UDP "P <token> <pad> <1|0>" para o plugin (sem resposta, sem fila). */
     fun padTouch(idx: Int, down: Boolean) {
