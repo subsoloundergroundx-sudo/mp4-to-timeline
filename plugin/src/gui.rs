@@ -606,15 +606,20 @@ impl EditorState {
             ui.ctx().set_visuals(if next { egui::Visuals::light() } else { egui::Visuals::dark() });
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                // Escala: arraste para ajustar o tamanho da interface (DPI).
-                let mut scale = self.shared.ui_scale();
-                if ui
-                    .add(egui::DragValue::new(&mut scale).range(0.6..=2.5).speed(0.01).fixed_decimals(2).prefix("Escala x"))
-                    .on_hover_text("Tamanho da interface (DPI). Arraste ou dê duplo clique e digite.")
-                    .changed()
-                {
-                    self.shared.set_ui_scale(scale);
-                }
+                // Escala: presets prontos (70%, 80%... 200%), como no Serum.
+                let cur = self.shared.ui_scale();
+                let presets = [0.7f32, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0];
+                egui::ComboBox::from_id_salt("escala_ui")
+                    .selected_text(format!("Escala {:.0}%", cur * 100.0))
+                    .width(110.0)
+                    .show_ui(ui, |ui| {
+                        for p in presets {
+                            let on = (cur - p).abs() < 0.01;
+                            if ui.selectable_label(on, format!("{:.0}%", p * 100.0)).clicked() {
+                                self.shared.set_ui_scale(p);
+                            }
+                        }
+                    });
                 ui.weak(format!("build {} - {}", updater::build_id(), updater::status()));
             });
         });
