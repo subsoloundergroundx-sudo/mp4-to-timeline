@@ -349,6 +349,94 @@ impl EditorState {
         }
     }
 
+    /// Conteúdo de cada bloco (cada módulo desenha o que é seu).
+    fn block_body(&mut self, ui: &mut Ui, key: &str) {
+        match key {
+            "wave" => {
+                let w = ui.available_width();
+                let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 210.0), Sense::hover());
+                self.draw_waveform(ui, rect);
+                if let Some(sel) = self.selected {
+                    let mut p = self.shared.pad_params(sel);
+                    let mut ch = false;
+                    ui.horizontal(|ui| {
+                        ch |= Self::knob(ui, &mut p.attack_ms, 0.0..=500.0, "Attack");
+                        ch |= Self::knob(ui, &mut p.release_ms, 0.0..=2000.0, "Release");
+                    });
+                    if ch {
+                        self.shared.set_pad_params(sel, p);
+                    }
+                }
+            }
+            "ajustes" => {
+                self.draw_settings(ui);
+                self.draw_stretch(ui);
+            }
+            "editor" => self.draw_pad_editor(ui),
+            _ => self.draw_pads(ui),
+        }
+    }
+
+    /// Moldura de um bloco: posição fixa (Area), arrastar pelo título, redimensionar pelo canto,
+    /// encaixe na grade ao soltar. Retorna false se o bloco foi fechado pelo X.
+    fn block_chrome(
+        &mut self,
+        ui: &mut Ui,
+        key: &str,
+        title: &str,
+        default: [f32; 4],
+        body: fn(&mut Self, &mut Ui, &str),
+    ) -> bool {
+        let mut r = self.shared.block_rect(key).unwrap_or(default);
+        let mut open = true;
+        egui::Area::new(egui::Id::new(("bloco", key)))
+            .fixed_pos([r[0], r[1]])
+            .order(egui::Order::Middle)
+            .show(ui.ctx(), |ui| {
+                egui::Frame::window(ui.style()).show(ui, |ui| {
+                    ui.set_width(r[2]);
+                    ui.set_height(r[3]);
+                    ui.horizontal(|ui| {
+                        let t = ui.add(
+                            egui::Label::new(egui::RichText::new(title).strong()).sense(Sense::click_and_drag()),
+                        );
+                        if t.dragged() {
+                            let d = t.drag_delta();
+                            r[0] += d.x;
+                            r[1] += d.y;
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.small_button("x").clicked() {
+                                open = false;
+                            }
+                        });
+                    });
+                    ui.separator();
+                    ui.vertical(|ui| {
+                        ui.set_height((r[3] - 44.0).max(20.0));
+                        body(self, ui, key);
+                    });
+                    // Alça de redimensionar no canto inferior direito.
+                    let (hr, hresp) = ui.allocate_exact_size(Vec2::new(14.0, 14.0), Sense::drag());
+                    ui.painter().line_segment(
+                        [hr.right_bottom() - Vec2::new(10.0, 2.0), hr.right_bottom() - Vec2::new(2.0, 10.0)],
+                        Stroke::new(1.5, Color32::from_gray(140)),
+                    );
+                    if hresp.dragged() {
+                        let d = hresp.drag_delta();
+                        r[2] = (r[2] + d.x).max(180.0);
+                        r[3] = (r[3] + d.y).max(90.0);
+                    }
+                });
+            });
+        // Ao soltar o mouse, encaixa na grade (se o encaixe magnético estiver ligado).
+        if self.shared.layout_snap() && ui.input(|i| i.pointer.any_released()) {
+            r = [Self::snap_grid(r[0]), Self::snap_grid(r[1]), Self::snap_grid(r[2]), Self::snap_grid(r[3])];
+        }
+        self.shared.set_block_rect(key, r);
+        open
+    }
+
     fn draw_blocks(&mut self, ui: &mut Ui) {
         // Ao abrir o projeto: decodifica os samples próprios salvos (uma vez).
         if !self.pads_loaded {
@@ -378,52 +466,7 @@ impl EditorState {
                 Some(r) => ([r[0], r[1]], [r[2], r[3]]),
                 None => (pos, size),
             };
-            let mut open = true;
-            let out = egui::Window::new(title)
-                .open(&mut open)
-                .id(egui::Id::new(("bloco", key)))
-                .current_pos([sg(pos[0]), sg(pos[1])])
-                .default_size(size)
-                .min_size([180.0, 90.0])
-                .resizable(true)
-                .collapsible(true)
-                .show(ui.ctx(), |ui| match key {
-                    "wave" => {
-                        let w = ui.available_width();
-                        let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 210.0), Sense::hover());
-                        self.draw_waveform(ui, rect);
-                        if let Some(sel) = self.selected {
-                            let mut p = self.shared.pad_params(sel);
-                            let mut ch = false;
-                            ui.horizontal(|ui| {
-                                ch |= Self::knob(ui, &mut p.attack_ms, 0.0..=500.0, "Attack");
-                                ch |= Self::knob(ui, &mut p.release_ms, 0.0..=2000.0, "Release");
-                            });
-                            if ch {
-                                self.shared.set_pad_params(sel, p);
-                            }
-                        }
-                    }
-                    "ajustes" => {
-                        self.draw_settings(ui);
-                        self.draw_stretch(ui);
-                    }
-                    "editor" => {
-                        self.draw_pad_editor(ui);
-                    }
-                    _ if key == "pads" => {
-                        self.draw_pads(ui);
-                    }
-                    _ => {}
-                });
-            // Guarda onde o bloco ficou (encaixado na grade) para a próxima vez.
-            if let Some(inner) = out {
-                let r = inner.response.rect;
-                self.shared.set_block_rect(
-                    key,
-                    [sg(r.min.x), sg(r.min.y), r.width(), r.height()],
-                );
-            }
+            let open = self.block_chrome(ui, key, title, [pos[0], pos[1], size[0], size[1]], Self::block_body);
             // Fechado pelo X do bloco: esconde e salva. Reabre pelo menu Layout.
             if !open {
                 self.shared.set_module_visible(key, false);
