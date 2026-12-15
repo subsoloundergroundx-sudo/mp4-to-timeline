@@ -538,6 +538,20 @@ impl EditorState {
         // Mede onde a área dos blocos começa: a posição logo depois da barra de cima.
         let c = ui.cursor().min;
         self.blocks_origin = [c.x, c.y];
+        // Os blocos ficam sempre nas vagas. Se algum estiver fora delas (ex.: tamanho antigo salvo
+        // no projeto), volta para a vaga dele. Não mexe enquanto alguém está sendo arrastado.
+        if self.glue_key.is_none() {
+            let slots = Self::slot_rects(ui.ctx().content_rect(), self.blocks_origin);
+            for (i, k) in ["wave", "ajustes", "pads", "editor"].iter().enumerate() {
+                let fora = match self.shared.block_rect(k) {
+                    Some(r) => !slots.iter().any(|s| (0..4).all(|j| (r[j] - s[j]).abs() < 2.0)),
+                    None => true,
+                };
+                if fora {
+                    self.shared.set_block_rect(k, slots[i]);
+                }
+            }
+        }
         // Ao abrir o projeto: decodifica os samples próprios salvos (uma vez).
         if !self.pads_loaded {
             self.pads_loaded = true;
