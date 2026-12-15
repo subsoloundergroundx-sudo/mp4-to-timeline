@@ -63,6 +63,8 @@ pub struct PersistState {
     pub block_rects: Vec<(String, [f32; 4])>,
     /// Sample próprio de cada pad (caminho do arquivo copiado), None = usa o picotado.
     pub pad_sample: Vec<Option<String>>,
+    /// Encaixe magnético desligado (padrão: ligado).
+    pub layout_loose: bool,
     /// Corte do sample proprio de cada pad: [inicio, fim] de 0.0 a 1.0 (vazio = inteiro).
     pub pad_trim: Vec<[f32; 2]>,
 }
@@ -400,6 +402,12 @@ impl Shared {
         p.pad_sample[idx] = path;
     }
     /// Retângulo de cada bloco do layout: [x, y, largura, altura] (salvo no projeto).
+    pub fn layout_snap(&self) -> bool {
+        !self.lock_persist().layout_loose
+    }
+    pub fn set_layout_snap(&self, on: bool) {
+        self.lock_persist().layout_loose = !on;
+    }
     pub fn block_rect(&self, name: &str) -> Option<[f32; 4]> {
         self.lock_persist().block_rects.iter().find(|(n, _)| n == name).map(|(_, r)| *r)
     }

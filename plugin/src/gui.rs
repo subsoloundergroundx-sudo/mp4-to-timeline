@@ -325,6 +325,30 @@ impl EditorState {
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
     }
     /// Cada módulo é um bloco flutuante: arrasta pelo título, redimensiona pelo canto.
+    /// Organiza os blocos visíveis lado a lado, em linhas, sem sobreposição.
+    fn arrange_blocks(&mut self) {
+        let keys = ["wave", "ajustes", "pads", "editor"];
+        let defaults = [[620.0f32, 340.0], [380.0, 520.0], [620.0, 300.0], [420.0, 460.0]];
+        let (mut x, mut y, mut row_h) = (12.0f32, 150.0f32, 0.0f32);
+        for (i, key) in keys.iter().enumerate() {
+            if !self.shared.module_visible(key) {
+                continue;
+            }
+            let (w, h) = match self.shared.block_rect(key) {
+                Some(r) => (r[2], r[3]),
+                None => (defaults[i][0], defaults[i][1]),
+            };
+            if x + w > 960.0 && x > 12.0 {
+                x = 12.0;
+                y += row_h + 12.0;
+                row_h = 0.0;
+            }
+            self.shared.set_block_rect(key, [x, y, w, h]);
+            x += w + 12.0;
+            row_h = row_h.max(h);
+        }
+    }
+
     fn draw_blocks(&mut self, ui: &mut Ui) {
         // Ao abrir o projeto: decodifica os samples próprios salvos (uma vez).
         if !self.pads_loaded {
@@ -343,6 +367,8 @@ impl EditorState {
             ("pads", "Pads", [12.0, 510.0], [620.0, 300.0]),
             ("editor", "Editor de pad", [650.0, 690.0], [420.0, 460.0]),
         ];
+        let snap = self.shared.layout_snap();
+        let sg = |v: f32| if snap { Self::snap_grid(v) } else { v };
         for (key, title, pos, size) in blocks {
             if !self.shared.module_visible(key) {
                 continue;
@@ -356,7 +382,7 @@ impl EditorState {
             let out = egui::Window::new(title)
                 .open(&mut open)
                 .id(egui::Id::new(("bloco", key)))
-                .current_pos([Self::snap_grid(pos[0]), Self::snap_grid(pos[1])])
+                .current_pos([sg(pos[0]), sg(pos[1])])
                 .default_size(size)
                 .min_size([180.0, 90.0])
                 .resizable(true)
@@ -395,7 +421,7 @@ impl EditorState {
                 let r = inner.response.rect;
                 self.shared.set_block_rect(
                     key,
-                    [Self::snap_grid(r.min.x), Self::snap_grid(r.min.y), r.width(), r.height()],
+                    [sg(r.min.x), sg(r.min.y), r.width(), r.height()],
                 );
             }
             // Fechado pelo X do bloco: esconde e salva. Reabre pelo menu Layout.
@@ -508,6 +534,13 @@ impl EditorState {
             ui.menu_button("Layout", |ui| {
                 ui.checkbox(&mut self.reorder_mode, "Reordenar pads (arrastar)");
                 ui.checkbox(&mut self.layout_edit, "Editar layout (arrastar módulos)");
+                let mut snap_on = self.shared.layout_snap();
+                if ui.checkbox(&mut snap_on, "Encaixe magnético (grade)").changed() {
+                    self.shared.set_layout_snap(snap_on);
+                }
+                if ui.button("Organizar blocos").clicked() {
+                    self.arrange_blocks();
+                }
                 ui.separator();
                 for (key, label) in [("wave", "Waveform"), ("ajustes", "Ajustes e stretch"), ("editor", "Editor de pad"), ("pads", "Pads")] {
                     let mut vis = self.shared.module_visible(key);
