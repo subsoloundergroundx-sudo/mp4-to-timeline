@@ -474,24 +474,22 @@ impl EditorState {
 
     /// Vagas do layout, calculadas pelo tamanho da janela: 0 = Waveform (cima-esq), 1 = Ajustes (cima-dir),
     /// 2 = Pads (baixo-esq), 3 = Editor (baixo-dir). Funciona em qualquer DPI/escala.
-    fn slot_rects(sr: egui::Rect, o: [f32; 2]) -> [[f32; 4]; 4] {
-        let m = 12.0;
+    fn slot_rects(_sr: egui::Rect, o: [f32; 2]) -> [[f32; 4]; 4] {
+        // Medidas em pontos do tamanho padrão (escala 100%). O egui escala tudo junto com o DPI,
+        // então as vagas ficam proporcionais em qualquer escala.
         let g = 12.0;
-        let x0 = o[0];
-        let top = o[1];
-        let w = (sr.right() - m - x0).max(400.0);
-        let avail_h = (sr.bottom() - m - top).max(300.0);
-        let lw = ((w - g) * 0.58).floor();
-        let rw = (w - g - lw).floor();
-        let row1 = ((avail_h - g) * 0.45).floor();
-        let row2 = avail_h - g - row1;
-        let pads_w = (lw * 0.40).floor();
-        let y2 = top + row1 + g;
+        let (x0, y0) = (o[0], o[1]);
+        let (wave_w, wave_h) = (565.0, 305.0);
+        let ajustes_w = 390.0;
+        let pads_w = 228.0;
+        let bottom_h = 364.0;
+        let total_w = wave_w + g + ajustes_w;
+        let y2 = y0 + wave_h + g;
         [
-            [x0, top, lw, row1],
-            [x0 + lw + g, top, rw, row1],
-            [x0, y2, pads_w, row2],
-            [x0 + pads_w + g, y2, w - pads_w - g, row2],
+            [x0, y0, wave_w, wave_h],
+            [x0 + wave_w + g, y0, ajustes_w, wave_h],
+            [x0, y2, pads_w, bottom_h],
+            [x0 + pads_w + g, y2, total_w - pads_w - g, bottom_h],
         ]
     }
 
