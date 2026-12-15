@@ -60,3 +60,6 @@ Testar (a) primeiro, porque é o menor.
 - Aberto: item 1 (waveform por pad no Android: verificar), item 6 (crash: falta o passo exato), item 10 (USB: a app Android precisa mandar os pads pelo IP da rede USB; cabo ja medido: USB ~1 ms, Wi-Fi ~4 ms).
 - Multi-saida (Insert roteado para o mixer): branch multi-saida, nao iniciada no codigo; so depois de confirmar no Lemon Studio que o host mostra saidas extras.
 - ATENCAO: main local tem 1 commit nao publicado (c165235, botao Tema claro/escuro), que nao foi feito nesta sessao. Nao dar push sem confirmar.
+
+## Concluido (confirmado pelo usuario)
+- Item 1: waveform de cada pad no Android (picos via PEAKS, desenhados dentro do pad).
