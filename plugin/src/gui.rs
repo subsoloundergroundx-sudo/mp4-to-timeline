@@ -538,6 +538,12 @@ impl EditorState {
         // Mede onde a área dos blocos começa: a posição logo depois da barra de cima.
         let c = ui.cursor().min;
         self.blocks_origin = [c.x, c.y];
+        // Se o mouse está solto há tempo, mas o arraste ficou marcado (soltou fora da janela), desmarca.
+        // Não na frame do solte: ali o encaixe ainda precisa acontecer.
+        if ui.input(|i| !i.pointer.any_down() && !i.pointer.any_released()) {
+            self.glue_key = None;
+            self.drag_origin = None;
+        }
         // Os blocos ficam sempre nas vagas. Se algum estiver fora delas (ex.: tamanho antigo salvo
         // no projeto), volta para a vaga dele. Não mexe enquanto alguém está sendo arrastado.
         if self.glue_key.is_none() {
