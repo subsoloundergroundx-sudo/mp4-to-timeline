@@ -447,6 +447,10 @@ impl EditorState {
                         Stroke::new(1.5, Color32::from_gray(140)),
                     );
                     if hresp.dragged() {
+                        self.glue_key = Some(key.to_string());
+                        if self.drag_origin.is_none() {
+                            self.drag_origin = Some(r);
+                        }
                         let d = hresp.drag_delta();
                         r[2] = (r[2] + d.x).max(180.0);
                         r[3] = (r[3] + d.y).max(90.0);
@@ -533,9 +537,9 @@ impl EditorState {
     }
 
     fn draw_blocks(&mut self, ui: &mut Ui) {
-        // Mede onde a área dos blocos começa (logo abaixo da barra de cima).
-        let mr = ui.max_rect();
-        self.blocks_origin = [mr.min.x, mr.min.y];
+        // Mede onde a área dos blocos começa: a posição logo depois da barra de cima.
+        let c = ui.cursor().min;
+        self.blocks_origin = [c.x, c.y];
         // Ao abrir o projeto: decodifica os samples próprios salvos (uma vez).
         if !self.pads_loaded {
             self.pads_loaded = true;
