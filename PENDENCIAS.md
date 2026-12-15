@@ -63,3 +63,8 @@ Testar (a) primeiro, porque é o menor.
 
 ## Concluido (confirmado pelo usuario)
 - Item 1: waveform de cada pad no Android (picos via PEAKS, desenhados dentro do pad).
+
+## Sample proprio por pad: estado
+- Feito (fases 1 e 2): arrastar um WAV de uma pasta do Windows para cima do pad copia o arquivo, guarda no projeto e o pad toca esse arquivo, com attack, release, EQ, volume e loop proprios.
+- Pendente de teste: arrastar do browser do FL Studio. Nao sei se o FL manda o arquivo como arquivo do Windows. Se nao mandar, a alternativa e o usuario arrastar do Explorer.
+- Pendente: aceitar outros formatos alem de WAV (MP3 etc.), corte dentro do sample e botao para remover o sample.
