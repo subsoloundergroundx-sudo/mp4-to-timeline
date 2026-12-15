@@ -399,22 +399,33 @@ impl EditorState {
                 egui::Frame::window(ui.style()).show(ui, |ui| {
                     ui.set_width(r[2]);
                     ui.set_height(r[3]);
-                    ui.horizontal(|ui| {
-                        let t = ui.add(
-                            egui::Label::new(egui::RichText::new(title).strong()).sense(Sense::click_and_drag()),
-                        );
-                        if t.dragged() {
-                            self.glue_key = Some(key.to_string());
-                            let d = t.drag_delta();
-                            r[0] += d.x;
-                            r[1] += d.y;
-                        }
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.small_button("x").clicked() {
-                                open = false;
-                            }
-                        });
-                    });
+                    // Barra do título inteira arrasta o bloco (não só o texto). O "x" fecha.
+                    let (tr, tresp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 22.0), Sense::click_and_drag());
+                    ui.painter().text(
+                        tr.left_center() + Vec2::new(6.0, 0.0),
+                        egui::Align2::LEFT_CENTER,
+                        title,
+                        egui::FontId::proportional(13.0),
+                        Color32::from_gray(225),
+                    );
+                    let close = egui::Rect::from_min_size(tr.right_top() + Vec2::new(-24.0, 2.0), Vec2::new(20.0, 18.0));
+                    let cresp = ui.interact(close, egui::Id::new(("fechar", key)), Sense::click());
+                    ui.painter().text(
+                        close.center(),
+                        egui::Align2::CENTER_CENTER,
+                        "x",
+                        egui::FontId::proportional(13.0),
+                        Color32::from_gray(170),
+                    );
+                    if cresp.clicked() {
+                        open = false;
+                    }
+                    if tresp.dragged() {
+                        self.glue_key = Some(key.to_string());
+                        let d = tresp.drag_delta();
+                        r[0] += d.x;
+                        r[1] += d.y;
+                    }
                     ui.separator();
                     ui.vertical(|ui| {
                         ui.set_height((r[3] - 44.0).max(20.0));
@@ -481,11 +492,24 @@ impl EditorState {
 
     /// Layout pronto (como o da imagem): Waveform em cima à esquerda, Ajustes em cima à direita,
     /// Pads embaixo à esquerda, Editor embaixo à direita.
-    fn apply_layout_preset(&mut self) {
-        self.shared.set_block_rect("wave", [12.0, 190.0, 560.0, 260.0]);
-        self.shared.set_block_rect("ajustes", [585.0, 190.0, 400.0, 260.0]);
-        self.shared.set_block_rect("pads", [12.0, 462.0, 280.0, 290.0]);
-        self.shared.set_block_rect("editor", [305.0, 462.0, 680.0, 290.0]);
+    /// Layout pronto, calculado pelo tamanho atual da janela (funciona em qualquer DPI/escala):
+    /// Waveform e Ajustes em cima, Pads e Editor embaixo, todos encaixados lado a lado.
+    fn apply_layout_preset(&mut self, sr: egui::Rect) {
+        let top = 190.0;
+        let m = 12.0;
+        let g = 12.0;
+        let w = sr.width();
+        let avail_h = (sr.height() - top - m).max(300.0);
+        let lw = ((w - 2.0 * m - g) * 0.58).floor();
+        let rw = (w - 2.0 * m - g - lw).floor();
+        let row1 = ((avail_h - g) * 0.45).floor();
+        let row2 = avail_h - g - row1;
+        let pads_w = (lw * 0.40).floor();
+        let y2 = top + row1 + g;
+        self.shared.set_block_rect("wave", [m, top, lw, row1]);
+        self.shared.set_block_rect("ajustes", [m + lw + g, top, rw, row1]);
+        self.shared.set_block_rect("pads", [m, y2, pads_w, row2]);
+        self.shared.set_block_rect("editor", [m + pads_w + g, y2, w - 2.0 * m - pads_w - g, row2]);
         for k in ["wave", "ajustes", "pads", "editor"] {
             self.shared.set_module_visible(k, true);
         }
@@ -639,7 +663,8 @@ impl EditorState {
                     self.arrange_blocks();
                 }
                 if ui.button("Layout padrão").clicked() {
-                    self.apply_layout_preset();
+                    let sr = ui.ctx().content_rect();
+                    self.apply_layout_preset(sr);
                 }
                 ui.separator();
                 for (key, label) in [("wave", "Waveform"), ("ajustes", "Ajustes e stretch"), ("editor", "Editor de pad"), ("pads", "Pads")] {
