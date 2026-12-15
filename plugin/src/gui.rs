@@ -197,6 +197,8 @@ pub struct EditorState {
     drag_slot: Option<usize>,
     /// Samples próprios já carregados do projeto (feito uma vez ao abrir).
     pads_loaded: bool,
+    /// Bloco que está sendo arrastado pelo título (para o "grude" ao soltar).
+    glue_key: Option<String>,
     /// Posição do pad que começou a ser arrastado.
     drag_from: Option<usize>,
     key_held: Vec<bool>,
@@ -232,6 +234,7 @@ impl EditorState {
             layout_edit: false,
             drag_slot: None,
             pads_loaded: false,
+            glue_key: None,
             drag_from: None,
             key_held: vec![false; PAD_COUNT],
             learning: None,
@@ -401,6 +404,7 @@ impl EditorState {
                             egui::Label::new(egui::RichText::new(title).strong()).sense(Sense::click_and_drag()),
                         );
                         if t.dragged() {
+                            self.glue_key = Some(key.to_string());
                             let d = t.drag_delta();
                             r[0] += d.x;
                             r[1] += d.y;
@@ -429,12 +433,62 @@ impl EditorState {
                     }
                 });
             });
+        // Ao soltar o bloco arrastado: "grude" (troca de lugar ou encaixa nas bordas dos outros).
+        if ui.input(|i| i.pointer.any_released()) && self.glue_key.as_deref() == Some(key) {
+            self.glue_key = None;
+            r = self.glue(key, r);
+        }
         // Ao soltar o mouse, encaixa na grade (se o encaixe magnético estiver ligado).
         if self.shared.layout_snap() && ui.input(|i| i.pointer.any_released()) {
             r = [Self::snap_grid(r[0]), Self::snap_grid(r[1]), Self::snap_grid(r[2]), Self::snap_grid(r[3])];
         }
         self.shared.set_block_rect(key, r);
         open
+    }
+
+    /// Grude: se o bloco caiu por cima de outro, troca de lugar; se chegou perto de uma borda, encaixa nela.
+    fn glue(&mut self, key: &str, r: [f32; 4]) -> [f32; 4] {
+        const KEYS: [&str; 4] = ["wave", "ajustes", "pads", "editor"];
+        let others: Vec<(&str, [f32; 4])> = KEYS
+            .iter()
+            .filter(|k| **k != key && self.shared.module_visible(k))
+            .filter_map(|k| self.shared.block_rect(k).map(|o| (*k, o)))
+            .collect();
+        // Troca: sobreposição grande com outro bloco.
+        for (ok, o) in &others {
+            let ix = ((r[0] + r[2]).min(o[0] + o[2]) - r[0].max(o[0])).max(0.0);
+            let iy = ((r[1] + r[3]).min(o[1] + o[3]) - r[1].max(o[1])).max(0.0);
+            let inter = ix * iy;
+            let smaller = (r[2] * r[3]).min(o[2] * o[3]);
+            if smaller > 0.0 && inter > 0.3 * smaller {
+                self.shared.set_block_rect(ok, r);
+                return *o;
+            }
+        }
+        // Encaixe: perto de uma borda (até 12 px), gruda nela.
+        const T: f32 = 12.0;
+        let mut out = r;
+        for (_, o) in &others {
+            if (out[0] - (o[0] + o[2])).abs() < T { out[0] = o[0] + o[2]; }
+            if (out[0] + out[2] - o[0]).abs() < T { out[0] = o[0] - out[2]; }
+            if (out[0] - o[0]).abs() < T { out[0] = o[0]; }
+            if (out[1] - (o[1] + o[3])).abs() < T { out[1] = o[1] + o[3]; }
+            if (out[1] + out[3] - o[1]).abs() < T { out[1] = o[1] - out[3]; }
+            if (out[1] - o[1]).abs() < T { out[1] = o[1]; }
+        }
+        out
+    }
+
+    /// Layout pronto (como o da imagem): Waveform em cima à esquerda, Ajustes em cima à direita,
+    /// Pads embaixo à esquerda, Editor embaixo à direita.
+    fn apply_layout_preset(&mut self) {
+        self.shared.set_block_rect("wave", [12.0, 190.0, 560.0, 260.0]);
+        self.shared.set_block_rect("ajustes", [585.0, 190.0, 400.0, 260.0]);
+        self.shared.set_block_rect("pads", [12.0, 462.0, 280.0, 290.0]);
+        self.shared.set_block_rect("editor", [305.0, 462.0, 680.0, 290.0]);
+        for k in ["wave", "ajustes", "pads", "editor"] {
+            self.shared.set_module_visible(k, true);
+        }
     }
 
     fn draw_blocks(&mut self, ui: &mut Ui) {
@@ -583,6 +637,9 @@ impl EditorState {
                 }
                 if ui.button("Organizar blocos").clicked() {
                     self.arrange_blocks();
+                }
+                if ui.button("Layout padrão").clicked() {
+                    self.apply_layout_preset();
                 }
                 ui.separator();
                 for (key, label) in [("wave", "Waveform"), ("ajustes", "Ajustes e stretch"), ("editor", "Editor de pad"), ("pads", "Pads")] {
