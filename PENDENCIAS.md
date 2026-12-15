@@ -68,3 +68,19 @@ Testar (a) primeiro, porque é o menor.
 - Feito (fases 1 e 2): arrastar um WAV de uma pasta do Windows para cima do pad copia o arquivo, guarda no projeto e o pad toca esse arquivo, com attack, release, EQ, volume e loop proprios.
 - Pendente de teste: arrastar do browser do FL Studio. Nao sei se o FL manda o arquivo como arquivo do Windows. Se nao mandar, a alternativa e o usuario arrastar do Explorer.
 - Pendente: aceitar outros formatos alem de WAV (MP3 etc.), corte dentro do sample e botao para remover o sample.
+
+## Layout em blocos (estado atual)
+- Blocos ficam em 4 vagas fixas: Waveform (cima-esq, 565x305), Ajustes (cima-dir, 390x305), Pads (baixo-esq, 228x364), Editor de pad (baixo-dir, resto). Medidas em pontos do tamanho padrao (100%); o DPI escala tudo junto.
+- Arrastar: segure pela barra do titulo. Ao soltar, o bloco vai para a vaga mais proxima; se ela estava ocupada, os dois trocam.
+- Redimensionar pelo canto tambem volta para a vaga ao soltar.
+- Blocos fora das vagas (tamanho antigo salvo no projeto) voltam para a sua vaga ao abrir.
+- Menu Layout: Layout padrao (aplica as vagas), Organizar blocos, Encaixe magnetico, mostrar/esconder blocos.
+- Validado pelo print (Lemon Studio, 100%): alinhado, sem sobreposicao significativa.
+- Pendente: testar em 70% e 150% (trocar escala pelo combo "Escala" no topo do plugin); se nao encaixar, ajustar as medidas em slot_rects (gui.rs).
+
+## Pendencias de sessao (resumo)
+- Testar no Lemon Studio: knobs de attack/release, sample por pad (arrastar WAV), remover sample, FFT, EQ.
+- Saidas do mixer por pad: codigo ja esta no main (8 saidas extras, seletor Geral/Saida 1-8). Falta confirmar no host.
+- USB: app varre a rede do cabo e troca automaticamente (commits 242212f, 610bc8b). Falta testar com o cabo real.
+- Crash (item 6): aguardando passo exato ou crash.log.
+- Formatos alem de WAV para sample por pad; corte dentro do sample; escala 70%/150% do layout.
