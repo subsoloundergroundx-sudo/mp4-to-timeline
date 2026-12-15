@@ -27,6 +27,47 @@ object PhoneLink {
     data class Found(val host: String, val tcpPort: Int, val pcName: String)
 
     /** Envia broadcast na LAN e devolve o primeiro plugin que responder. */
+    /** Interface de rede do cabo USB (tethering): rndis/usb/ncm ativa com IPv4. */
+    fun usbAddress(): java.net.Inet4Address? {
+        return try {
+            java.net.NetworkInterface.getNetworkInterfaces()?.toList()
+                ?.filter { it.isUp && !it.isLoopback && (it.name.startsWith("rndis") || it.name.startsWith("usb") || it.name.startsWith("ncm")) }
+                ?.flatMap { it.inetAddresses.toList() }
+                ?.filterIsInstance<java.net.Inet4Address>()
+                ?.firstOrNull { !it.isLoopbackAddress }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun hasUsb(): Boolean = usbAddress() != null
+
+    /** Acha o PC na rede do cabo: varre o /24 do celular procurando o plugin (TCP). Sem pareamento extra. */
+    fun findUsbHost(tcpPort: Int = 47653): String? {
+        val me = usbAddress() ?: return null
+        val b = me.address
+        val own = b[3].toInt() and 0xff
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(32)
+        val found = java.util.concurrent.atomic.AtomicReference<String?>(null)
+        val tasks = (1..254).filter { it != own }.map { last ->
+            pool.submit {
+                if (found.get() == null) {
+                    val ip = "${b[0].toInt() and 0xff}.${b[1].toInt() and 0xff}.${b[2].toInt() and 0xff}.$last"
+                    try {
+                        java.net.Socket().use { s ->
+                            s.connect(java.net.InetSocketAddress(ip, tcpPort), 250)
+                            found.compareAndSet(null, ip)
+                        }
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+        }
+        tasks.forEach { try { it.get() } catch (_: Exception) {} }
+        pool.shutdownNow()
+        return found.get()
+    }
+
     fun discover(timeoutMs: Int = 2500): Found? {
         DatagramSocket().use { sock ->
             sock.broadcast = true

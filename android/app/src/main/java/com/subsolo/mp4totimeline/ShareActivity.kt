@@ -296,6 +296,20 @@ class ShareActivity : ComponentActivity() {
         }
     }
 
+    /** Procura o PC pelo cabo USB em segundo plano e guarda o IP achado (sem o usuário digitar nada). */
+    fun autoUsb() {
+        // Thread própria: a varredura leva ~2 s e não pode atrasar os toques dos pads (io).
+        Thread {
+            val ip = PhoneLink.findUsbHost()
+            if (ip != null) ui.post { saveUsbHost(ip) }
+        }.start()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        autoUsb()
+    }
+
     /** Toque de pad: UDP "P <token> <pad> <1|0>" para o plugin (sem resposta, sem fila). */
     fun padTouch(idx: Int, down: Boolean) {
         val t = token ?: return
@@ -304,8 +318,8 @@ class ShareActivity : ComponentActivity() {
             try {
                 DatagramSocket().use { s ->
                     val msg = "P $t $idx ${if (down) 1 else 0}".toByteArray()
-                    // Cabo USB (IP informado) tem prioridade; senão, Wi-Fi. Um só destino: sem toque duplo.
-                    val target = usbHost?.takeIf { it.isNotBlank() } ?: h
+                    // Cabo USB (se estiver plugado e o PC respondeu) tem prioridade; senão, Wi-Fi.
+                    val target = usbHost?.takeIf { it.isNotBlank() && PhoneLink.hasUsb() } ?: h
                     s.send(DatagramPacket(msg, msg.size, InetAddress.getByName(target), 47655))
                 }
             } catch (_: Exception) {
