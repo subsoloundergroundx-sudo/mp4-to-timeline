@@ -201,6 +201,8 @@ pub struct EditorState {
     glue_key: Option<String>,
     /// Retângulo do bloco antes de começar a arrastar (para trocar com quem estiver no destino).
     drag_origin: Option<[f32; 4]>,
+    /// Onde começa a área dos blocos (medido a cada quadro), para encaixar as vagas certinho.
+    blocks_origin: [f32; 2],
     /// Posição do pad que começou a ser arrastado.
     drag_from: Option<usize>,
     key_held: Vec<bool>,
@@ -238,6 +240,7 @@ impl EditorState {
             pads_loaded: false,
             glue_key: None,
             drag_origin: None,
+            blocks_origin: [0.0, 0.0],
             drag_from: None,
             key_held: vec![false; PAD_COUNT],
             learning: None,
@@ -400,8 +403,8 @@ impl EditorState {
             .order(egui::Order::Middle)
             .show(ui.ctx(), |ui| {
                 egui::Frame::window(ui.style()).show(ui, |ui| {
-                    ui.set_width(r[2]);
-                    ui.set_height(r[3]);
+                    ui.set_width(r[2] - 16.0);
+                    ui.set_height(r[3] - 16.0);
                     // Barra do título inteira arrasta o bloco (não só o texto). O "x" fecha.
                     let (tr, tresp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 22.0), Sense::click_and_drag());
                     ui.painter().text(
@@ -434,7 +437,7 @@ impl EditorState {
                     }
                     ui.separator();
                     ui.vertical(|ui| {
-                        ui.set_height((r[3] - 44.0).max(20.0));
+                        ui.set_height((r[3] - 60.0).max(20.0));
                         body(self, ui, key);
                     });
                     // Alça de redimensionar no canto inferior direito.
@@ -467,23 +470,24 @@ impl EditorState {
 
     /// Vagas do layout, calculadas pelo tamanho da janela: 0 = Waveform (cima-esq), 1 = Ajustes (cima-dir),
     /// 2 = Pads (baixo-esq), 3 = Editor (baixo-dir). Funciona em qualquer DPI/escala.
-    fn slot_rects(sr: egui::Rect) -> [[f32; 4]; 4] {
-        let top = 190.0;
+    fn slot_rects(sr: egui::Rect, o: [f32; 2]) -> [[f32; 4]; 4] {
         let m = 12.0;
         let g = 12.0;
-        let w = sr.width();
-        let avail_h = (sr.height() - top - m).max(300.0);
-        let lw = ((w - 2.0 * m - g) * 0.58).floor();
-        let rw = (w - 2.0 * m - g - lw).floor();
+        let x0 = o[0];
+        let top = o[1];
+        let w = (sr.right() - m - x0).max(400.0);
+        let avail_h = (sr.bottom() - m - top).max(300.0);
+        let lw = ((w - g) * 0.58).floor();
+        let rw = (w - g - lw).floor();
         let row1 = ((avail_h - g) * 0.45).floor();
         let row2 = avail_h - g - row1;
         let pads_w = (lw * 0.40).floor();
         let y2 = top + row1 + g;
         [
-            [m, top, lw, row1],
-            [m + lw + g, top, rw, row1],
-            [m, y2, pads_w, row2],
-            [m + pads_w + g, y2, w - 2.0 * m - pads_w - g, row2],
+            [x0, top, lw, row1],
+            [x0 + lw + g, top, rw, row1],
+            [x0, y2, pads_w, row2],
+            [x0 + pads_w + g, y2, w - pads_w - g, row2],
         ]
     }
 
@@ -491,7 +495,7 @@ impl EditorState {
     /// ocupada por outro bloco, esse outro vai para a vaga de onde o arrastado saiu (troca).
     fn glue(&mut self, key: &str, r: [f32; 4], sr: egui::Rect) -> [f32; 4] {
         const KEYS: [&str; 4] = ["wave", "ajustes", "pads", "editor"];
-        let slots = Self::slot_rects(sr);
+        let slots = Self::slot_rects(sr, self.blocks_origin);
         let (cx, cy) = (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
         let mut best = 0usize;
         let mut best_d = f32::MAX;
@@ -521,7 +525,7 @@ impl EditorState {
     /// Layout pronto (botão no menu): cada bloco vai para a sua vaga.
     fn apply_layout_preset(&mut self, sr: egui::Rect) {
         const KEYS: [&str; 4] = ["wave", "ajustes", "pads", "editor"];
-        let slots = Self::slot_rects(sr);
+        let slots = Self::slot_rects(sr, self.blocks_origin);
         for (i, k) in KEYS.iter().enumerate() {
             self.shared.set_block_rect(k, slots[i]);
             self.shared.set_module_visible(k, true);
@@ -529,6 +533,9 @@ impl EditorState {
     }
 
     fn draw_blocks(&mut self, ui: &mut Ui) {
+        // Mede onde a área dos blocos começa (logo abaixo da barra de cima).
+        let mr = ui.max_rect();
+        self.blocks_origin = [mr.min.x, mr.min.y];
         // Ao abrir o projeto: decodifica os samples próprios salvos (uma vez).
         if !self.pads_loaded {
             self.pads_loaded = true;
