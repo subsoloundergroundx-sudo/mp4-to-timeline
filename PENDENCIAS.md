@@ -54,3 +54,9 @@ Testar (a) primeiro, porque é o menor.
 
 ## Item novo (pedido pelo usuario)
 - Sample proprio por pad (kick, hi-hat, caixa) arrastado do browser do FL, editavel no pad, como no Koala. Um pad = um timbre (confirmar camadas). Precisa: soltar arquivo no pad, copiar o arquivo para %LOCALAPPDATA%\MP4ToTimeline, voz propria no motor (buffer, volume, attack, release, loop), interface no editor, e roteamento para as saidas do mixer.
+
+## Estado atualizado (ver commits)
+- Feito e no main: bug 8 (toques dos pads vao ao host), item 9 (loop liga/desliga por pad), item 3 (EQ editavel com tipo, Q e frequencia + FFT), item 5 (blocos flutuantes com X, reabrir, salvo no projeto; Ctrl+S confirma), item 4 parcial (Cor feita; Insert so guarda o numero, sem roteamento), sample proprio por pad (fase 1 e 2, so WAV), knobs de attack/release, corte manual com encaixe no cruzamento de zero.
+- Aberto: item 1 (waveform por pad no Android: verificar), item 6 (crash: falta o passo exato), item 10 (USB: a app Android precisa mandar os pads pelo IP da rede USB; cabo ja medido: USB ~1 ms, Wi-Fi ~4 ms).
+- Multi-saida (Insert roteado para o mixer): branch multi-saida, nao iniciada no codigo; so depois de confirmar no Lemon Studio que o host mostra saidas extras.
+- ATENCAO: main local tem 1 commit nao publicado (c165235, botao Tema claro/escuro), que nao foi feito nesta sessao. Nao dar push sem confirmar.
