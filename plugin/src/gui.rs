@@ -199,6 +199,8 @@ pub struct EditorState {
     pads_loaded: bool,
     /// Bloco que está sendo arrastado pelo título (para o "grude" ao soltar).
     glue_key: Option<String>,
+    /// Retângulo do bloco antes de começar a arrastar (para trocar com quem estiver no destino).
+    drag_origin: Option<[f32; 4]>,
     /// Posição do pad que começou a ser arrastado.
     drag_from: Option<usize>,
     key_held: Vec<bool>,
@@ -235,6 +237,7 @@ impl EditorState {
             drag_slot: None,
             pads_loaded: false,
             glue_key: None,
+            drag_origin: None,
             drag_from: None,
             key_held: vec![false; PAD_COUNT],
             learning: None,
@@ -422,6 +425,9 @@ impl EditorState {
                     }
                     if tresp.dragged() {
                         self.glue_key = Some(key.to_string());
+                        if self.drag_origin.is_none() {
+                            self.drag_origin = Some(r);
+                        }
                         let d = tresp.drag_delta();
                         r[0] += d.x;
                         r[1] += d.y;
@@ -444,57 +450,24 @@ impl EditorState {
                     }
                 });
             });
-        // Ao soltar o bloco arrastado: "grude" (troca de lugar ou encaixa nas bordas dos outros).
+        // Ao soltar o bloco arrastado: vai para a vaga mais próxima (trocando com quem estiver lá).
+        let mut glued = false;
         if ui.input(|i| i.pointer.any_released()) && self.glue_key.as_deref() == Some(key) {
             self.glue_key = None;
-            r = self.glue(key, r);
+            r = self.glue(key, r, ui.ctx().content_rect());
+            glued = true;
         }
-        // Ao soltar o mouse, encaixa na grade (se o encaixe magnético estiver ligado).
-        if self.shared.layout_snap() && ui.input(|i| i.pointer.any_released()) {
+        // Sem vaga (ex.: ao redimensionar), encaixe na grade, se o encaixe magnético estiver ligado.
+        if !glued && self.shared.layout_snap() && ui.input(|i| i.pointer.any_released()) {
             r = [Self::snap_grid(r[0]), Self::snap_grid(r[1]), Self::snap_grid(r[2]), Self::snap_grid(r[3])];
         }
         self.shared.set_block_rect(key, r);
         open
     }
 
-    /// Grude: se o bloco caiu por cima de outro, troca de lugar; se chegou perto de uma borda, encaixa nela.
-    fn glue(&mut self, key: &str, r: [f32; 4]) -> [f32; 4] {
-        const KEYS: [&str; 4] = ["wave", "ajustes", "pads", "editor"];
-        let others: Vec<(&str, [f32; 4])> = KEYS
-            .iter()
-            .filter(|k| **k != key && self.shared.module_visible(k))
-            .filter_map(|k| self.shared.block_rect(k).map(|o| (*k, o)))
-            .collect();
-        // Troca: sobreposição grande com outro bloco.
-        for (ok, o) in &others {
-            let ix = ((r[0] + r[2]).min(o[0] + o[2]) - r[0].max(o[0])).max(0.0);
-            let iy = ((r[1] + r[3]).min(o[1] + o[3]) - r[1].max(o[1])).max(0.0);
-            let inter = ix * iy;
-            let smaller = (r[2] * r[3]).min(o[2] * o[3]);
-            if smaller > 0.0 && inter > 0.3 * smaller {
-                self.shared.set_block_rect(ok, r);
-                return *o;
-            }
-        }
-        // Encaixe: perto de uma borda (até 12 px), gruda nela.
-        const T: f32 = 12.0;
-        let mut out = r;
-        for (_, o) in &others {
-            if (out[0] - (o[0] + o[2])).abs() < T { out[0] = o[0] + o[2]; }
-            if (out[0] + out[2] - o[0]).abs() < T { out[0] = o[0] - out[2]; }
-            if (out[0] - o[0]).abs() < T { out[0] = o[0]; }
-            if (out[1] - (o[1] + o[3])).abs() < T { out[1] = o[1] + o[3]; }
-            if (out[1] + out[3] - o[1]).abs() < T { out[1] = o[1] - out[3]; }
-            if (out[1] - o[1]).abs() < T { out[1] = o[1]; }
-        }
-        out
-    }
-
-    /// Layout pronto (como o da imagem): Waveform em cima à esquerda, Ajustes em cima à direita,
-    /// Pads embaixo à esquerda, Editor embaixo à direita.
-    /// Layout pronto, calculado pelo tamanho atual da janela (funciona em qualquer DPI/escala):
-    /// Waveform e Ajustes em cima, Pads e Editor embaixo, todos encaixados lado a lado.
-    fn apply_layout_preset(&mut self, sr: egui::Rect) {
+    /// Vagas do layout, calculadas pelo tamanho da janela: 0 = Waveform (cima-esq), 1 = Ajustes (cima-dir),
+    /// 2 = Pads (baixo-esq), 3 = Editor (baixo-dir). Funciona em qualquer DPI/escala.
+    fn slot_rects(sr: egui::Rect) -> [[f32; 4]; 4] {
         let top = 190.0;
         let m = 12.0;
         let g = 12.0;
@@ -506,11 +479,51 @@ impl EditorState {
         let row2 = avail_h - g - row1;
         let pads_w = (lw * 0.40).floor();
         let y2 = top + row1 + g;
-        self.shared.set_block_rect("wave", [m, top, lw, row1]);
-        self.shared.set_block_rect("ajustes", [m + lw + g, top, rw, row1]);
-        self.shared.set_block_rect("pads", [m, y2, pads_w, row2]);
-        self.shared.set_block_rect("editor", [m + pads_w + g, y2, w - 2.0 * m - pads_w - g, row2]);
-        for k in ["wave", "ajustes", "pads", "editor"] {
+        [
+            [m, top, lw, row1],
+            [m + lw + g, top, rw, row1],
+            [m, y2, pads_w, row2],
+            [m + pads_w + g, y2, w - 2.0 * m - pads_w - g, row2],
+        ]
+    }
+
+    /// Solta o bloco numa vaga: vai para a vaga mais próxima do centro dele. Se a vaga estava
+    /// ocupada por outro bloco, esse outro vai para a vaga de onde o arrastado saiu (troca).
+    fn glue(&mut self, key: &str, r: [f32; 4], sr: egui::Rect) -> [f32; 4] {
+        const KEYS: [&str; 4] = ["wave", "ajustes", "pads", "editor"];
+        let slots = Self::slot_rects(sr);
+        let (cx, cy) = (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
+        let mut best = 0usize;
+        let mut best_d = f32::MAX;
+        for (i, s) in slots.iter().enumerate() {
+            let d = (s[0] + s[2] / 2.0 - cx).powi(2) + (s[1] + s[3] / 2.0 - cy).powi(2);
+            if d < best_d {
+                best_d = d;
+                best = i;
+            }
+        }
+        let target = slots[best];
+        let origin = self.drag_origin.take().unwrap_or(r);
+        let same = |a: [f32; 4], b: [f32; 4]| (0..4).all(|i| (a[i] - b[i]).abs() < 2.0);
+        for k in KEYS {
+            if k == key || !self.shared.module_visible(k) {
+                continue;
+            }
+            if let Some(o) = self.shared.block_rect(k) {
+                if same(o, target) {
+                    self.shared.set_block_rect(k, origin);
+                }
+            }
+        }
+        target
+    }
+
+    /// Layout pronto (botão no menu): cada bloco vai para a sua vaga.
+    fn apply_layout_preset(&mut self, sr: egui::Rect) {
+        const KEYS: [&str; 4] = ["wave", "ajustes", "pads", "editor"];
+        let slots = Self::slot_rects(sr);
+        for (i, k) in KEYS.iter().enumerate() {
+            self.shared.set_block_rect(k, slots[i]);
             self.shared.set_module_visible(k, true);
         }
     }
