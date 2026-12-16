@@ -1565,6 +1565,22 @@ fn knob(ui: &mut Ui, v: &mut f32, range: std::ops::RangeInclusive<f32>, label: &
                 self.shared.set_pad_color(sel, Some(c));
             }
             changed |= ui.checkbox(&mut p.loop_on, "Loop").changed();
+            // Carregar sample pelo seletor de arquivos (não depende de arrastar do FL).
+            if ui.small_button("Carregar sample...").clicked() {
+                if let Some(src) = rfd::FileDialog::new()
+                    .add_filter("Audio", &["wav", "mp3", "m4a", "aac", "flac", "ogg", "aif", "aiff"])
+                    .pick_file()
+                {
+                    match copy_pad_sample(&src, sel) {
+                        Ok(dest) => {
+                            self.shared.set_pad_sample(sel, Some(dest.display().to_string()));
+                            load_pad_sample(&dest, sel, &self.shared);
+                            self.shared.set_status(format!("sample carregado no pad {}", sel + 1));
+                        }
+                        Err(e) => self.shared.set_status(format!("erro ao carregar sample: {e}")),
+                    }
+                }
+            }
             if ui.small_button("Padrao").clicked() {
                 self.shared.set_pad_color(sel, None);
             }
