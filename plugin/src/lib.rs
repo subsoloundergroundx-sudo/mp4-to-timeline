@@ -13,6 +13,7 @@
 //! - core      BPM, fatiador e motor do sampler (testados em CI Linux)
 
 mod clipboard;
+mod dragdrop;
 mod gui;
 mod loader;
 mod shared;
