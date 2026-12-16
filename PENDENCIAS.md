@@ -84,3 +84,7 @@ Testar (a) primeiro, porque é o menor.
 - USB: app varre a rede do cabo e troca automaticamente (commits 242212f, 610bc8b). Falta testar com o cabo real.
 - Crash (item 6): aguardando passo exato ou crash.log.
 - Formatos alem de WAV para sample por pad; corte dentro do sample; escala 70%/150% do layout.
+
+## Atualizacao (fim da sessao)
+- Concluido no main: formatos alem de WAV para sample por pad (244a4ba, via ffmpeg); corte dentro do sample por pad (61c9b85); botao Remover sample (ja existia); layout calibravel por escala (Salvar layout desta escala, 2d0cd9e).
+- Pendente de TESTE do usuario no Lemon Studio: layout por escala (calibrar 70/100/150 com Salvar layout); arrastar WAV/MP3 do browser; saidas do mixer; USB com cabo real; crash (enviar crash.log se travar).
