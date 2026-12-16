@@ -1581,6 +1581,28 @@ fn knob(ui: &mut Ui, v: &mut f32, range: std::ops::RangeInclusive<f32>, label: &
                     }
                 }
             }
+            // Colar sample: pega o arquivo de áudio copiado (Ctrl+C no Explorer ou no FL) e põe no pad.
+            if ui
+                .small_button("Colar sample")
+                .on_hover_text("Copie um arquivo de áudio (Ctrl+C) no Explorer ou no browser do FL e clique aqui")
+                .clicked()
+            {
+                let audio = ["wav", "mp3", "m4a", "aac", "flac", "ogg", "aif", "aiff"];
+                let found = crate::clipboard::copied_files().into_iter().find(|p| {
+                    p.extension().and_then(|e| e.to_str()).map_or(false, |e| audio.iter().any(|x| x.eq_ignore_ascii_case(e)))
+                });
+                match found {
+                    Some(src) => match copy_pad_sample(&src, sel) {
+                        Ok(dest) => {
+                            self.shared.set_pad_sample(sel, Some(dest.display().to_string()));
+                            load_pad_sample(&dest, sel, &self.shared);
+                            self.shared.set_status(format!("sample colado no pad {}", sel + 1));
+                        }
+                        Err(e) => self.shared.set_status(format!("erro ao colar sample: {e}")),
+                    },
+                    None => self.shared.set_status("nenhum arquivo de áudio copiado (Ctrl+C no Explorer primeiro)"),
+                }
+            }
             // Exporta o sample do pad como WAV, para arrastar do Explorer para o FL/timeline.
             if ui.small_button("Exportar WAV...").clicked() {
                 match mp4_to_timeline_core::sampler::pad_bank(sel) {
