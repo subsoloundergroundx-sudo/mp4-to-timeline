@@ -65,6 +65,8 @@ pub struct PersistState {
     pub pad_sample: Vec<Option<String>>,
     /// Encaixe magnético desligado (padrão: ligado).
     pub layout_loose: bool,
+    /// Layouts salvos pelo usuário, por escala (%): posições relativas à área dos blocos.
+    pub layout_presets: Vec<(u32, [[f32; 4]; 4])>,
     /// Corte do sample proprio de cada pad: [inicio, fim] de 0.0 a 1.0 (vazio = inteiro).
     pub pad_trim: Vec<[f32; 2]>,
 }
@@ -404,6 +406,18 @@ impl Shared {
     /// Retângulo de cada bloco do layout: [x, y, largura, altura] (salvo no projeto).
     pub fn layout_snap(&self) -> bool {
         !self.lock_persist().layout_loose
+    }
+    /// Layout salvo pelo usuário para uma escala (chave = escala em %), posições relativas à área dos blocos.
+    pub fn layout_preset_for(&self, key: u32) -> Option<[[f32; 4]; 4]> {
+        self.lock_persist().layout_presets.iter().find(|(k, _)| *k == key).map(|(_, r)| *r)
+    }
+    pub fn save_layout_preset(&self, key: u32, r: [[f32; 4]; 4]) {
+        let mut p = self.lock_persist();
+        p.layout_presets.retain(|(k, _)| *k != key);
+        p.layout_presets.push((key, r));
+    }
+    pub fn clear_layout_preset(&self, key: u32) {
+        self.lock_persist().layout_presets.retain(|(k, _)| *k != key);
     }
     pub fn set_layout_snap(&self, on: bool) {
         self.lock_persist().layout_loose = !on;

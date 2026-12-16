@@ -474,6 +474,15 @@ impl EditorState {
 
     /// Vagas do layout, calculadas pelo tamanho da janela: 0 = Waveform (cima-esq), 1 = Ajustes (cima-dir),
     /// 2 = Pads (baixo-esq), 3 = Editor (baixo-dir). Funciona em qualquer DPI/escala.
+    /// Vagas em uso: se o usuário salvou um layout para esta escala, usa o dele; senão, o padrão.
+    fn slots(&self, o: [f32; 2]) -> [[f32; 4]; 4] {
+        let key = (self.shared.ui_scale() * 100.0).round() as u32;
+        if let Some(rel) = self.shared.layout_preset_for(key) {
+            return rel.map(|r| [r[0] + o[0], r[1] + o[1], r[2], r[3]]);
+        }
+        Self::slot_rects(egui::Rect::NOTHING, o)
+    }
+
     fn slot_rects(_sr: egui::Rect, o: [f32; 2]) -> [[f32; 4]; 4] {
         // Medidas em pontos do tamanho padrão (escala 100%). O egui escala tudo junto com o DPI,
         // então as vagas ficam proporcionais em qualquer escala.
@@ -497,7 +506,7 @@ impl EditorState {
     /// ocupada por outro bloco, esse outro vai para a vaga de onde o arrastado saiu (troca).
     fn glue(&mut self, key: &str, r: [f32; 4], sr: egui::Rect) -> [f32; 4] {
         const KEYS: [&str; 4] = ["wave", "ajustes", "pads", "editor"];
-        let slots = Self::slot_rects(sr, self.blocks_origin);
+        let slots = self.slots(self.blocks_origin);
         let (cx, cy) = (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
         let mut best = 0usize;
         let mut best_d = f32::MAX;
@@ -527,7 +536,7 @@ impl EditorState {
     /// Layout pronto (botão no menu): cada bloco vai para a sua vaga.
     fn apply_layout_preset(&mut self, sr: egui::Rect) {
         const KEYS: [&str; 4] = ["wave", "ajustes", "pads", "editor"];
-        let slots = Self::slot_rects(sr, self.blocks_origin);
+        let slots = self.slots(self.blocks_origin);
         for (i, k) in KEYS.iter().enumerate() {
             self.shared.set_block_rect(k, slots[i]);
             self.shared.set_module_visible(k, true);
@@ -547,7 +556,7 @@ impl EditorState {
         // Os blocos ficam sempre nas vagas. Se algum estiver fora delas (ex.: tamanho antigo salvo
         // no projeto), volta para a vaga dele. Não mexe enquanto alguém está sendo arrastado.
         if self.glue_key.is_none() {
-            let slots = Self::slot_rects(ui.ctx().content_rect(), self.blocks_origin);
+            let slots = self.slots(self.blocks_origin);
             for (i, k) in ["wave", "ajustes", "pads", "editor"].iter().enumerate() {
                 let fora = match self.shared.block_rect(k) {
                     Some(r) => !slots.iter().any(|s| (0..4).all(|j| (r[j] - s[j]).abs() < 2.0)),
@@ -707,6 +716,24 @@ impl EditorState {
                 if ui.button("Layout padrão").clicked() {
                     let sr = ui.ctx().content_rect();
                     self.apply_layout_preset(sr);
+                }
+                // Calibragem: arrume do seu jeito nesta escala e salve. Vale só para esta escala.
+                if ui.button("Salvar layout desta escala").clicked() {
+                    let key = (self.shared.ui_scale() * 100.0).round() as u32;
+                    let o = self.blocks_origin;
+                    let mut rel = [[0.0f32; 4]; 4];
+                    for (i, k) in ["wave", "ajustes", "pads", "editor"].iter().enumerate() {
+                        if let Some(r) = self.shared.block_rect(k) {
+                            rel[i] = [r[0] - o[0], r[1] - o[1], r[2], r[3]];
+                        }
+                    }
+                    self.shared.save_layout_preset(key, rel);
+                    self.shared.set_status(format!("layout salvo para a escala {key}%"));
+                }
+                if ui.button("Apagar layout desta escala").clicked() {
+                    let key = (self.shared.ui_scale() * 100.0).round() as u32;
+                    self.shared.clear_layout_preset(key);
+                    self.shared.set_status(format!("layout da escala {key}% apagado (volta ao padrão)"));
                 }
                 ui.separator();
                 for (key, label) in [("wave", "Waveform"), ("ajustes", "Ajustes e stretch"), ("editor", "Editor de pad"), ("pads", "Pads")] {
