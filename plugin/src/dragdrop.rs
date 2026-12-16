@@ -1,5 +1,5 @@
-//! Alvo de soltar OLE (IDropTarget) para arquivos de áudio vindos do Explorer ou do browser do FL.
-//! Ao soltar, pega o caminho via CF_HDROP e entrega ao plugin junto com a posição do cursor.
+﻿//! Alvo de soltar OLE (IDropTarget) para arquivos de Ã¡udio vindos do Explorer ou do browser do FL.
+//! Ao soltar, pega o caminho via CF_HDROP e entrega ao plugin junto com a posiÃ§Ã£o do cursor.
 
 #![cfg(windows)]
 
@@ -7,16 +7,17 @@ use std::path::PathBuf;
 use windows::core::{implement, Result};
 use windows::Win32::Foundation::{HWND, POINT, POINTL};
 use windows::Win32::System::Com::{IDataObject, DVASPECT_CONTENT, FORMATETC, STGMEDIUM, TYMED_HGLOBAL};
-use windows::Win32::System::Com::StructuredStorage::ReleaseStgMedium;
+use windows::Win32::System::Ole::ReleaseStgMedium;
 use windows::Win32::System::Memory::{GlobalLock, GlobalUnlock};
 use windows::Win32::System::Ole::{
     IDropTarget, IDropTarget_Impl, RegisterDragDrop, RevokeDragDrop, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_NONE,
 };
+use windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS;
 use windows::Win32::UI::Shell::{DragQueryFileW, HDROP};
 
 const CF_HDROP: u16 = 15;
 
-/// Callback: (caminho do arquivo, posição do cursor em pixels relativa à janela) -> aceitou?
+/// Callback: (caminho do arquivo, posiÃ§Ã£o do cursor em pixels relativa Ã  janela) -> aceitou?
 pub type OnFileDrop = Box<dyn Fn(PathBuf, (i32, i32)) -> bool + Send + Sync>;
 
 #[implement(IDropTarget)]
@@ -25,7 +26,7 @@ pub struct DropTarget {
     pub on_file: OnFileDrop,
 }
 
-/// Lê o primeiro arquivo do objeto soltado (CF_HDROP).
+/// LÃª o primeiro arquivo do objeto soltado (CF_HDROP).
 fn first_file(data: &IDataObject) -> Option<PathBuf> {
     let fmt = FORMATETC {
         cfFormat: CF_HDROP,
@@ -51,7 +52,7 @@ fn first_file(data: &IDataObject) -> Option<PathBuf> {
             }
             let _ = GlobalUnlock(hglobal);
         }
-        windows::Win32::System::Ole::ReleaseStgMedium(&mut medium);
+        ReleaseStgMedium(&mut medium);
         out
     }
 }
@@ -67,14 +68,14 @@ impl DropTarget_Impl {
 }
 
 impl IDropTarget_Impl for DropTarget_Impl {
-    fn DragEnter(&self, pdataobj: Option<&IDataObject>, _k: u32, _pt: &POINTL, pdweffect: *mut DROPEFFECT) -> Result<()> {
+    fn DragEnter(&self, pdataobj: windows::core::Ref<IDataObject>, _k: MODIFIERKEYS_FLAGS, _pt: &POINTL, pdweffect: *mut DROPEFFECT) -> Result<()> {
         unsafe {
-            *pdweffect = if self.accepts(pdataobj) { DROPEFFECT_COPY } else { DROPEFFECT_NONE };
+            *pdweffect = if self.accepts(pdataobj.as_ref()) { DROPEFFECT_COPY } else { DROPEFFECT_NONE };
         }
         Ok(())
     }
 
-    fn DragOver(&self, _k: u32, _pt: &POINTL, pdweffect: *mut DROPEFFECT) -> Result<()> {
+    fn DragOver(&self, _k: MODIFIERKEYS_FLAGS, _pt: &POINTL, pdweffect: *mut DROPEFFECT) -> Result<()> {
         unsafe {
             *pdweffect = DROPEFFECT_COPY;
         }
@@ -85,10 +86,10 @@ impl IDropTarget_Impl for DropTarget_Impl {
         Ok(())
     }
 
-    fn Drop(&self, pdataobj: Option<&IDataObject>, _k: u32, pt: &POINTL, pdweffect: *mut DROPEFFECT) -> Result<()> {
+    fn Drop(&self, pdataobj: windows::core::Ref<IDataObject>, _k: MODIFIERKEYS_FLAGS, pt: &POINTL, pdweffect: *mut DROPEFFECT) -> Result<()> {
         let mut ok = false;
-        if let Some(path) = pdataobj.and_then(first_file) {
-            // Coordenada de tela -> coordenada da janela (em pixels físicos).
+        if let Some(path) = pdataobj.as_ref().and_then(first_file) {
+            // Coordenada de tela -> coordenada da janela (em pixels fÃ­sicos).
             let mut p = POINT { x: pt.x, y: pt.y };
             unsafe {
                 let _ = windows::Win32::Graphics::Gdi::ScreenToClient(self.hwnd, &mut p);
@@ -117,5 +118,6 @@ pub fn unregister(hwnd: HWND) {
     }
 }
 
-#[allow(dead_code)]
-fn _unused(_b: BOOL) {}
+
+
+

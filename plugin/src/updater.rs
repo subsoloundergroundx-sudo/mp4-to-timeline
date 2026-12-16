@@ -1,4 +1,4 @@
-//! Auto-update: on startup the plugin checks the "latest" GitHub release of
+﻿//! Auto-update: on startup the plugin checks the "latest" GitHub release of
 //! this repo. If the release has a newer build number than the one baked
 //! into this DLL, it downloads the new DLL once and swaps it into the
 //! installed VST3 bundle. Windows allows renaming a loaded DLL, just not
@@ -17,10 +17,10 @@ const VST3_PATH: &str =
     r"C:\Program Files\Common Files\VST3\MP4ToTimeline.vst3\Contents\x86_64-win\MP4ToTimeline.vst3";
 
 static STATUS: Mutex<String> = Mutex::new(String::new());
-/// Novidades da versão nova (build, texto do notes.txt), até o usuário fechar o pop-up.
+/// Novidades da versÃ£o nova (build, texto do notes.txt), atÃ© o usuÃ¡rio fechar o pop-up.
 static NOTES: Mutex<Option<(u64, String)>> = Mutex::new(None);
 
-/// Notas da atualização encontrada, se o pop-up ainda não foi fechado.
+/// Notas da atualizaÃ§Ã£o encontrada, se o pop-up ainda nÃ£o foi fechado.
 pub fn pending_notes() -> Option<(u64, String)> {
     NOTES.lock().ok().and_then(|n| n.clone())
 }
@@ -40,7 +40,7 @@ fn fetch_notes() -> String {
         .filter(|o| o.status.success())
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "Sem descrição para esta versão.".into())
+        .unwrap_or_else(|| "Sem descriÃ§Ã£o para esta versÃ£o.".into())
 }
 
 pub fn build_id() -> u64 {
@@ -74,7 +74,7 @@ pub fn dll_path() -> Option<PathBuf> {
         )
         .ok()?;
         let mut buf = [0u16; 2048];
-        let n = GetModuleFileNameW(module, &mut buf) as usize;
+        let n = GetModuleFileNameW(Some(module), &mut buf) as usize;
         if n == 0 || n >= buf.len() {
             return None;
         }
@@ -111,7 +111,7 @@ fn check(_dll: &Path) -> Result<(), String> {
         return Ok(());
     }
 
-    // Pop-up de novidades: aparece assim que a versão nova é encontrada.
+    // Pop-up de novidades: aparece assim que a versÃ£o nova Ã© encontrada.
     if let Ok(mut n) = NOTES.lock() {
         *n = Some((remote, fetch_notes()));
     }
@@ -160,7 +160,7 @@ fn check(_dll: &Path) -> Result<(), String> {
 /// Fire-and-forget background check; never blocks the GUI.
 pub fn spawn_check() {
     // Build local (sem BUILD_ID do CI) vale 0: sem esta guarda o updater acharia
-    // sempre uma versão "nova" e sobrescreveria o VST3 instalado a cada abertura.
+    // sempre uma versÃ£o "nova" e sobrescreveria o VST3 instalado a cada abertura.
     if build_id() == 0 {
         set_status("build de desenvolvimento (sem auto-atualizacao)");
         return;
@@ -173,3 +173,4 @@ pub fn spawn_check() {
         }
     });
 }
+

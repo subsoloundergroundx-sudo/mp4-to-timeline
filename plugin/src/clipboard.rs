@@ -1,5 +1,5 @@
-//! Área de transferência: lê os arquivos copiados (Ctrl+C no Explorer ou no FL) — o caminho
-//! que funciona quando o arraste entre programas não chega ao plugin.
+﻿//! Ãrea de transferÃªncia: lÃª os arquivos copiados (Ctrl+C no Explorer ou no FL) â€” o caminho
+//! que funciona quando o arraste entre programas nÃ£o chega ao plugin.
 
 #[cfg(windows)]
 pub fn copied_files() -> Vec<std::path::PathBuf> {
@@ -13,7 +13,7 @@ pub fn copied_files() -> Vec<std::path::PathBuf> {
     const CF_HDROP: u32 = 15;
     let mut out = Vec::new();
     unsafe {
-        if OpenClipboard(HWND::default()).is_err() {
+        if OpenClipboard(Some(HWND::default())).is_err() {
             return out;
         }
         if let Ok(h) = GetClipboardData(CF_HDROP) {
@@ -36,3 +36,4 @@ pub fn copied_files() -> Vec<std::path::PathBuf> {
 pub fn copied_files() -> Vec<std::path::PathBuf> {
     Vec::new()
 }
+
