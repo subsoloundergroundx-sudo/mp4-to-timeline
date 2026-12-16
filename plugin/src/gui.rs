@@ -1581,6 +1581,29 @@ fn knob(ui: &mut Ui, v: &mut f32, range: std::ops::RangeInclusive<f32>, label: &
                     }
                 }
             }
+            // Exporta o sample do pad como WAV, para arrastar do Explorer para o FL/timeline.
+            if ui.small_button("Exportar WAV...").clicked() {
+                match mp4_to_timeline_core::sampler::pad_bank(sel) {
+                    Some(bank) => {
+                        if let Some(out) = rfd::FileDialog::new()
+                            .set_file_name(format!("pad{:02}.wav", sel + 1))
+                            .add_filter("WAV", &["wav"])
+                            .save_file()
+                        {
+                            match mp4_to_timeline_core::audio_extract::write_trimmed_wav(
+                                &out,
+                                &bank.samples[..],
+                                bank.channels,
+                                bank.sample_rate,
+                            ) {
+                                Ok(()) => self.shared.set_status(format!("pad {} exportado: {}", sel + 1, out.display())),
+                                Err(e) => self.shared.set_status(format!("erro ao exportar: {e}")),
+                            }
+                        }
+                    }
+                    None => self.shared.set_status("este pad nao tem sample proprio para exportar"),
+                }
+            }
             if ui.small_button("Padrao").clicked() {
                 self.shared.set_pad_color(sel, None);
             }
